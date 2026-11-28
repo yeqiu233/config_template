@@ -1,0 +1,133 @@
+# Joplin Server 管理工具 v1.0.0
+
+面向 Debian / Ubuntu 的个人自托管与灾难恢复方案。独立于 IP Sync、sing-box 和其他项目。
+仅管理本工具全新安装或恢复的实例；不接管已有的自定义 Joplin/PostgreSQL 实例。
+当前为首发版本，尚未在真实 Docker 主机完成端到端测试。先在空闲服务器演练，确认备份可以恢复，再投入生产。
+
+## 一键安装
+
+以 root 执行（先下载、检查，再运行，不使用直接 curl | bash）：
+
+```bash
+curl -fL --retry 3 https://raw.githubusercontent.com/yeqiu233/config_template/main/joplin/jp.sh -o /tmp/jp.sh
+bash -n /tmp/jp.sh
+install -m 0755 /tmp/jp.sh /usr/local/bin/jp
+jp install
+```
+
+如果已有 Docker 但没有 Compose V2，请自行按原 Docker 软件来源补齐 Compose V2；本工具不会自动替换已有 Docker。首次部署将拉取官方 joplin/server（可指定版本标签）和 postgres:16，并锁定实际镜像 digest，禁止未经管理的跨主版本升级。需支持 Docker、systemd、APT，镜像须支持服务器的 CPU 架构。
+
+输入外部地址（例如 https://joplin.example.com）、监听 IPv4 和宿主机端口。默认绑定 127.0.0.1:22300。若 NPM 在 Docker 容器或另一台主机，选择 NPM 可访问的宿主机内网 IP，并在防火墙限制直连（Docker 端口发布可能绕过普通 UFW 规则，需核查实际 Docker 防火墙规则）。禁止将数据库端口暴露到公网。
+
+NPM 代理：外部域名、HTTP 上游、Joplin 宿主机内网 IP、配置的宿主端口。SSL 选择证书并启用 Force SSL。Advanced 可按需配置 client_max_body_size 200m; proxy_read_timeout 300s; proxy_send_timeout 300s;。APP_BASE_URL 必须与客户端地址完全一致（含非标准端口）。工具只支持域名或 IPv4 根路径，不支持 URL 子路径和 IPv6。
+
+首次访问前配置 HTTPS，管理员 admin@localhost，运行 jp admin-password 获取生成的初始密码（仅用于首次登录，不代表当前密码）。登录后立刻修改密码、创建普通用户、确认管理员默认密码不再可用；某些旧版本可能使用默认 admin 密码，故不要公开未初始化的服务。客户端同步目标选择 Joplin Server。使用新用户测试后再迁移已有笔记。
+
+## 目录与运行机制
+
+| 路径 | 用途 |
+|---|---|
+| /usr/local/bin/jp | 管理命令 |
+| /opt/joplin/compose.yaml | 生成的 Compose 配置 |
+| /opt/joplin/.env | 私有配置、固定镜像、数据库密码 |
+| /opt/joplin/data/postgres | PostgreSQL 16 持久化数据 |
+| /var/backups/joplin | 加密备份文件 |
+| /etc/joplin-manager | 私钥、rclone 配置、冻结标记、锁 |
+| joplin-backup.timer | systemd 定时器 |
+
+不修改已有 Compose 项目，不暴露数据库端口。使用默认数据库存储方式，笔记、附件、用户及共享等服务端数据都在数据库内。不能直接用于已自定义 Filesystem/S3 存储的实例；额外存储、证书、反代、DNS、客户端本地资料均需分别备份。
+
+## 备份与异地存储
+
+1. 安装后先把 /etc/joplin-manager/identity.txt 的 age 私钥安全复制到至少两个独立位置，如离线设备和密码管理器。**私钥丢失时无法解密任何备份。** 不要发送到公开仓库，也不要与备份放在同一个 WebDAV 目录。rclone 登录凭据另行保管。
+2. 执行 jp remote-config，按 rclone config 菜单新建 remote，例如名称 webdav、类型 webdav，配置 HTTPS 地址、服务类型、用户与密码。回到脚本时填写 webdav:joplin-backups（建议每个独立 Joplin 实例使用不同目录）。也支持其他 rclone 后端。
+3. 执行 jp backup；本地备份后上传，重新读取整个远端文件并比较 SHA256。上传失败不删除本地文件，命令报错，后续定时任务或 jp sync 重试。没有配置异地目录时仅生成本地备份，不能防整机丢失。
+4. jp timer hourly（默认）或 jp timer daily。通过 jp status、journalctl -u joplin-backup.service -n 100 --no-pager、jp remote-list 检查最后成功时间和异地文件。定期检查远端真实可读，不要仅依赖历史上传凭据。
+5. 至少做一次独立恢复演练：jp test /var/backups/joplin/文件名.tar.gz.age。最好在另一台服务器从 WebDAV 下载后，用离线私钥演练。演练将实际导入隔离的 PostgreSQL，检查 items 表；不等于验证完整客户端同步。再使用独立测试实例核对登录、笔记与附件。
+
+每个归档含 database.dump、.env、compose.yaml、manifest、SHA256SUMS，采用 pg_dump -Fc 在线一致性逻辑备份、age 公钥加密；不复制运行中的 PostgreSQL 数据目录。上传仅加密归档，不上传解密密钥。备份临时目录仅 root 可读，正常退出会清理；异常断电可能残留 .work.*，检查没有运行任务后再手工清理。
+
+默认不自动删除备份。建议每小时备份、每周执行 jp prune 7（仅删除超过 7 天、确实已上传且再次回读哈希相同的旧本地备份，至少保留最近 3 份）；远端保留策略建议至少 30 天，并保留独立离线历史副本，不要只保留最新文件。工具不会自动删除远端。注意容量：全量备份、加密、恢复演练均需额外磁盘；大型库频繁上传占用带宽。定期检查 df -h 与备份日志。建议 3-2-1：生产数据、本地/异地备份、另一份独立离线副本。具备对象锁/不可变备份时另行配置。
+
+## 计划迁移（源主机正常）
+
+先让所有客户端同步完成，电脑下载全部附件并导出 JEX，备份本地 profile（正常关闭 Joplin 后复制），暂停所有设备同步。
+源主机执行：
+
+```bash
+jp freeze
+jp remote-list
+```
+
+freeze 停止应用、保留数据库运行，生成最终完整备份并尝试上传；同时冻结普通启动与定时备份。核对最终备份确实存在并可下载；若远端失败，执行 jp sync 或安全地复制本地加密归档，绝不能先销毁源主机。
+
+新服务器安装 jp 命令（不要执行 jp install 初始化空实例），然后：
+
+```bash
+jp setup
+jp key-import /安全位置/identity.txt
+jp remote-config
+jp remote-list
+jp download joplin-实际文件名.tar.gz.age
+jp test /var/backups/joplin/joplin-实际文件名.tar.gz.age
+jp restore /var/backups/joplin/joplin-实际文件名.tar.gz.age
+```
+
+恢复默认采用备份内的 Joplin/PG 镜像 digest，允许调整域名、绑定 IP、宿主端口。只允许 /opt/joplin 不存在且没有冻结标记的目标，绝不覆盖现有实例。恢复前验证 age 认证、归档结构及校验和，pg_restore 使用单事务及遇错停止。恢复后先保持 Joplin 停止。确认旧主不可能重新对外写入，且客户端已有独立备份，再执行：
+
+```bash
+jp activate
+jp status
+jp backup
+```
+
+调整 NPM、DNS 或 Cloudflare，使用原域名可减少客户端配置变化。先测试 HTTPS、管理员登录、普通用户账号、笔记数量、附件抽查，再恢复单个已备份的客户端同步，确认无异常后逐台恢复。迁移完毕且确认新机备份可恢复前，保留旧主数据并保持冻结。防止两个实例同时写入。
+
+## 故障恢复（旧主失联）
+
+使用独立设备保存的 age 私钥和异地目录凭据，从 WebDAV 下载最近一次确认完整的加密备份（也可通过浏览器或其他工具下载后放到安全路径），执行上述新服务器恢复流程。如果没有可靠办法确认旧主彻底停写，先隔离旧主的网络入口并阻止其恢复后重新提供服务。不要仅以 ping 不通判断旧主已停止。
+
+与计划迁移不同，备份可能早于最近一次同步。未备份的服务端更新有丢失风险；每小时成功备份并上传且没有中断时，理论恢复点约一小时，实际取决于最后成功的备份。客户端可能有更新副本，但同步不是无条件合并：恢复旧服务器状态可能触发删除或冲突。**先离线保存各客户端 JEX 与 profile，再进行同步。** 不盲目点击清除本地数据、强制同步或关闭故障保护。必要时将较新的 JEX 导入独立测试 profile，人工核对、合并差异后再上线；保留原始备份。服务端备份不是客户端未同步资料的备份。
+
+如果原主恢复，不直接启动或合并两个数据库。保持旧主隔离，提取任何有价值的差异、核对后再重新建立备用环境。
+
+## 升级与回退
+
+- jp update-app：显式选择官方标签，锁定新 digest，停止应用、完整备份后升级。数据库可能发生 schema 迁移。失败不自动降级，冻结并停止应用，须从升级前备份恢复。
+- jp update-db：仅拉取 postgres:16 并确认主版本，备份后更新小版本；绝不自动升级到 17/18。跨主版本迁移应单独用 pg_dump/pg_restore 规划，当前脚本仅支持 PG16。
+- 不要用 Watchtower 等工具自动升级这些容器；不手工执行 docker compose down -v、不删 PG_VERSION、不将新主版本直接挂在旧数据目录。
+- 若恢复或升级失败，脚本保留目录和冻结标记。查看 jp logs、Docker 数据库日志、备份状态，保存现场。建议在另一台空服务器恢复升级前归档；若必须在同一主机恢复，先停止原 Compose 项目、归档整个 /opt/joplin 和状态目录，确认无原容器/网络与端口冲突后再建立空目标。不要删除原数据或自行清除 in-progress 标记来强制启动。
+- 逻辑备份理论上可迁往其他 CPU 架构，但脚本按原镜像 digest 拉取：如果对应架构不支持或旧镜像已下架，须人工准备兼容镜像并验证，脚本不会擅自换版本。建议对关键历史版本额外离线保存镜像。
+
+## 命令
+
+运行 jp 进入中文菜单；jp help 查看命令。常用：
+
+```bash
+jp status
+jp backup
+jp sync
+jp remote-list
+jp verify /path/backup.tar.gz.age
+jp test /path/backup.tar.gz.age
+jp freeze
+jp restore /path/backup.tar.gz.age
+jp activate
+jp timer hourly
+jp timer-off
+jp prune 7
+jp update-app
+jp update-db
+jp logs
+```
+
+verify/test/restore 可额外传入指定 age 私钥路径。恢复导入原私钥时若目标已有不同私钥将拒绝覆盖。初次上线、每次升级、每次迁移都应验证备份并做实际恢复演练。无自动故障切换，不承诺零停机、零丢失；安全边界是最后成功的异地备份加客户端独立备份。
+
+## 参考
+
+- https://github.com/laurent22/joplin/blob/dev/packages/server/README.md
+- https://github.com/laurent22/joplin/blob/dev/docker-compose.server.yml
+- https://www.postgresql.org/docs/16/app-pgdump.html
+- https://www.postgresql.org/docs/16/app-pgrestore.html
+- https://github.com/FiloSottile/age
+- https://rclone.org/webdav/
