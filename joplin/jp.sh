@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Joplin Manager v1.0.4 - Debian/Ubuntu, single-node disaster recovery
+# Joplin Manager v1.0.5 - Debian/Ubuntu, single-node disaster recovery
 set -Eeuo pipefail
 umask 077
 ROOT=/opt/joplin
@@ -15,7 +15,7 @@ RC=$STATE/rclone.conf
 FROZEN=$STATE/frozen
 TMP=
 TEST_CONTAINER=
-VERSION=1.0.4
+VERSION=1.0.5
 die(){ echo "[错误] $*" >&2; exit 1; }
 say(){ echo "[提示] $*"; }
 cleanup(){
@@ -594,29 +594,189 @@ jp setup                         检查 Docker/Compose，补齐备份工具依�
 jp help                          显示命令
 HELP
 }
+# Interactive UI only: no remote version checks, no network requests at menu refresh.
+ui_init(){
+  UI_RESET= UI_BOLD= UI_CYAN= UI_GREEN= UI_YELLOW= UI_RED= UI_DIM=
+  UI_WIDTH=80
+  if [[ -t 1 && ${TERM:-dumb} != dumb ]]; then
+    local rows cols
+    if read -r rows cols < <(stty size 2>/dev/null) && [[ "$cols" =~ ^[0-9]+$ ]] && (( cols > 0 )); then UI_WIDTH=$cols; fi
+    if [[ -z ${NO_COLOR+x} ]]; then
+      UI_RESET=$'\033[0m'; UI_BOLD=$'\033[1m'; UI_CYAN=$'\033[36m'
+      UI_GREEN=$'\033[32m'; UI_YELLOW=$'\033[33m'; UI_RED=$'\033[31m'; UI_DIM=$'\033[2m'
+    fi
+  fi
+}
+ui_rule(){
+  local n=54
+  (( UI_WIDTH < n )) && n=$UI_WIDTH
+  printf '%s' "$UI_DIM"
+  printf '%*s' "$n" '' | tr ' ' '-'
+  printf '%s\n' "$UI_RESET"
+}
+ui_state(){
+  case "$1" in
+    running) printf '%s运行中%s' "$UI_GREEN" "$UI_RESET";;
+    restarting) printf '%s重启中%s' "$UI_YELLOW" "$UI_RESET";;
+    exited|dead|created|paused|removing) printf '%s未运行 (%s)%s' "$UI_YELLOW" "$1" "$UI_RESET";;
+    missing) printf '%s未创建%s' "$UI_DIM" "$UI_RESET";;
+    *) printf '%s未知%s' "$UI_YELLOW" "$UI_RESET";;
+  esac
+}
+ui_overview(){
+  local app=missing db=missing rows svc st timer_state=unknown cycle= remote_state key_state latest= last= uploaded=
+  local -a files=()
+  if command -v docker >/dev/null 2>&1 && rows=$(timeout 3 docker ps -a --filter label=com.docker.compose.project=joplin-managed --format '{{.Label "com.docker.compose.service"}}|{{.State}}' 2>/dev/null); then
+    while IFS='|' read -r svc st; do
+      case "$svc" in app) app=$st;; db) db=$st;; esac
+    done <<< "$rows"
+  else
+    app=unknown; db=unknown
+  fi
+  printf '  Joplin     %s\n' "$(ui_state "$app")"
+  printf '  PostgreSQL %s  %s16%s\n' "$(ui_state "$db")" "$UI_DIM" "$UI_RESET"
+  if [[ -e "$FROZEN" ]]; then
+    printf '  %s注意：服务处于冻结状态，禁止常规启动%s\n' "$UI_RED" "$UI_RESET"
+  fi
+  if [[ -f "$ROOT/.env" ]]; then
+    printf '  访问地址   %s\n' "$(val APP_BASE_URL)"
+    printf '  监听地址   %s:%s\n' "$(val BIND_IP)" "$(val HOST_PORT)"
+  else
+    printf '  访问地址   %s尚未部署%s\n' "$UI_DIM" "$UI_RESET"
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    timer_state=$(timeout 2 systemctl is-active joplin-backup.timer 2>/dev/null) || true
+  fi
+  case "$timer_state" in
+    active)
+      cycle=$(sed -n 's/^OnCalendar=//p' /etc/systemd/system/joplin-backup.timer 2>/dev/null | head -n 1) || true
+      case "$cycle" in hourly) cycle=每小时;; daily) cycle=每天;; *) cycle=${cycle:-未知周期};; esac
+      timer_state="${UI_GREEN}已启用$UI_RESET · $cycle";;
+    inactive|failed|unknown|activating|deactivating) timer_state="${UI_YELLOW}未运行$UI_RESET";;
+    *) timer_state="${UI_DIM}状态未知$UI_RESET";;
+  esac
+  if [[ -s "$REMOTE" ]]; then remote_state="${UI_GREEN}已配置$UI_RESET"; else remote_state="${UI_YELLOW}未配置$UI_RESET"; fi
+  if [[ -f "$KEY" || -f "$LEGACY_KEY" ]]; then key_state="${UI_GREEN}已存在$UI_RESET"; else key_state="${UI_YELLOW}未找到$UI_RESET"; fi
+  printf '  自动备份   %s\n' "$timer_state"
+  printf '  异地备份   %s    解密私钥  %s\n' "$remote_state" "$key_state"
+  shopt -s nullglob
+  files=("$BACK"/joplin-*.tar.gz.age)
+  if (( ${#files[@]} == 0 )); then files=("$LEGACY_BACK"/joplin-*.tar.gz.age); fi
+  shopt -u nullglob
+  if (( ${#files[@]} > 0 )); then
+    latest=${files[${#files[@]}-1]}
+    last=$(stat -c '%y' "$latest" 2>/dev/null) || last=未知
+    last=${last:0:19}
+    if [[ -f "$latest.uploaded" ]]; then uploaded=' · 有上传记录'; else uploaded=' · 未记录上传'; fi
+    printf '  最近备份   %s%s\n' "$last" "$uploaded"
+  else
+    printf '  最近备份   %s暂无%s\n' "$UI_DIM" "$UI_RESET"
+  fi
+}
+ui_section(){ printf '\n  %s%s%s\n' "$UI_BOLD$UI_CYAN" "$1" "$UI_RESET"; }
+ui_option(){ printf '  %s%s%s  %s\n' "$UI_CYAN" "$1" "$UI_RESET" "$2"; }
+ui_pair(){
+  if (( $# < 4 || UI_WIDTH < 72 )); then
+    ui_option "$1" "$2"
+    if (( $# >= 4 )); then ui_option "$3" "$4"; fi
+  else
+    # The labels below contain ASCII and CJK characters; account for display width.
+    local LC_ALL=C.UTF-8 chars bytes pad
+    chars=${#2}
+    LC_ALL=C
+    bytes=${#2}
+    pad=$(( 36 - 6 - (chars + bytes)/2 ))
+    (( pad > 0 )) || pad=2
+    printf '  %s%s%s  %s%*s%s%s%s  %s\n' "$UI_CYAN" "$1" "$UI_RESET" "$2" "$pad" '' "$UI_CYAN" "$3" "$UI_RESET" "$4"
+  fi
+}
+ui_render(){
+  if [[ -t 1 && ${TERM:-dumb} != dumb ]]; then printf '\033[2J\033[H'; fi
+  printf '\n  %sJoplin Server 管理面板%s  %sv%s%s\n' "$UI_BOLD$UI_CYAN" "$UI_RESET" "$UI_DIM" "$VERSION" "$UI_RESET"
+  ui_rule
+  ui_overview
+  ui_rule
+  ui_section '服务管理'
+  ui_pair 01 安装部署 02 查看详细状态
+  ui_pair 03 启动服务 04 停止服务
+  ui_pair 05 查看运行日志
+  ui_section '备份管理'
+  ui_pair 06 立即完整备份 16 设置自动备份
+  ui_pair 07 配置异地备份 17 关闭自动备份
+  ui_pair 08 查看异地备份 18 重试异地上传
+  ui_pair 09 下载异地备份 22 清理本地旧备份
+  ui_section '迁移与恢复'
+  ui_pair 10 验证备份文件 11 数据库恢复演练
+  ui_pair 12 冻结源端并备份 13 恢复备份
+  ui_pair 14 激活恢复服务 20 导入解密私钥
+  ui_section '系统维护'
+  ui_pair 15 更新 Joplin 21 更新 PostgreSQL 16
+  ui_pair 19 查看初始密码 23 更新部署参数
+  printf '\n'
+  ui_rule
+  ui_option 00 退出管理
+  printf '\n'
+}
+ui_local_files(){
+  local f i=0
+  local -a files=()
+  shopt -s nullglob
+  files=("$BACK"/joplin-*.tar.gz.age)
+  shopt -u nullglob
+  if (( ${#files[@]} == 0 )); then return 0; fi
+  printf '\n  %s最近本地备份（最多显示 6 份）%s\n' "$UI_CYAN" "$UI_RESET"
+  for ((i=${#files[@]}-1;i>=0 && i>=${#files[@]}-6;i--)); do
+    f=${files[i]}
+    printf '  %s\n' "$(basename "$f")"
+  done
+  printf '\n'
+}
 menu(){
+  local cmd arg rc
   while true; do
-    echo
-    echo "====== Joplin Server 管理 v$VERSION ======"
-    echo "01 安装  02 状态  03 启动  04 停止  05 日志"
-    echo "06 备份  07 异地配置  08 异地列表  09 下载"
-    echo "10 验证  11 恢复演练  12 冻结迁移  13 恢复"
-    echo "14 激活  15 更新应用  16 定时备份  17 关闭定时"
-    echo "18 重试异地上传  19 初始密码  20 导入私钥"
-    echo "21 PostgreSQL 16 更新  22 清理本地旧备份  23 更新部署参数  00 退出"
-    ask "请选择: "
-    local cmd= arg=
+    ui_init
+    ui_render
+    printf '  %s请选择操作 [00-23]：%s' "$UI_BOLD$UI_CYAN" "$UI_RESET"
+    read -r REPLY || return 0
+    cmd= arg= rc=0
     case "$REPLY" in
       01|1) cmd=install;; 02|2) cmd=status;; 03|3) cmd=start;; 04|4) cmd=stop;; 05|5) cmd=logs;;
       06|6) cmd=backup;; 07|7) cmd=remote-config;; 08|8) cmd=remote-list;; 09|9) cmd=download;;
       10) cmd=verify;; 11) cmd=test;; 12) cmd=freeze;; 13) cmd=restore;; 14) cmd=activate;;
       15) cmd=update-app;; 16) cmd=timer;; 17) cmd=timer-off;; 18) cmd=sync;; 19) cmd=admin-password;; 20) cmd=key-import;; 21) cmd=update-db;; 22) cmd=prune;; 23) cmd=upgrade-layout;;
-      00|0) return;; *) continue;;
+      00|0|q|Q) return 0;;
+      *) printf '  %s无效选项，请重新输入。%s\n' "$UI_YELLOW" "$UI_RESET"; read -r -p '  按 Enter 返回菜单…' REPLY || return 0; continue;;
     esac
+    printf '\n'
     case "$cmd" in
-      download|verify|test|restore|key-import|timer|prune) ask "文件路径 / 文件名 / 周期(hourly,daily) / 保留天数: "; arg=$REPLY; "$SELF" "$cmd" "$arg" || true;;
-      *) "$SELF" "$cmd" || true;;
+      verify|test|restore)
+        ui_local_files
+        ask "备份完整路径或上述文件名（直接回车取消）："
+        arg=$REPLY
+        [[ -n "$arg" ]] || continue
+        if [[ "$arg" != */* ]]; then arg="$BACK/$arg"; fi
+        "$SELF" "$cmd" "$arg" || rc=$?;;
+      download)
+        ask "异地备份文件名（直接回车取消）："
+        [[ -n "$REPLY" ]] || continue
+        "$SELF" "$cmd" "$REPLY" || rc=$?;;
+      key-import)
+        ask "解密私钥完整路径（直接回车取消）："
+        [[ -n "$REPLY" ]] || continue
+        "$SELF" "$cmd" "$REPLY" || rc=$?;;
+      timer)
+        printf '  1  每小时备份（推荐）\n  2  每天备份\n  0  返回\n'
+        ask "请选择备份周期 [1/2/0]："
+        case "$REPLY" in 1|hourly|'') arg=hourly;; 2|daily) arg=daily;; *) continue;; esac
+        "$SELF" timer "$arg" || rc=$?;;
+      prune)
+        ask "本地备份保留天数 [7]："
+        "$SELF" prune "${REPLY:-7}" || rc=$?;;
+      *) "$SELF" "$cmd" || rc=$?;;
     esac
+    printf '\n'
+    if (( rc == 0 )); then printf '  %s操作结束%s\n' "$UI_GREEN" "$UI_RESET"; else printf '  %s操作未完成（退出码 %s），请查看上方提示。%s\n' "$UI_YELLOW" "$rc" "$UI_RESET"; fi
+    read -r -p '  按 Enter 返回菜单…' REPLY || return 0
   done
 }
 cmd=${1:-menu}
