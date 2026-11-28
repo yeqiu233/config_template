@@ -358,6 +358,7 @@ PY
   rm -f "$STATE/restore-in-progress"
   touch "$STATE/restore-complete"
   say "数据库已恢复，应用仍停止。确认原服务器不会再写入、客户端已备份后，执行 jp activate。"
+  say "恢复前后的远端设置需重新配置：jp remote-config"
 }
 freeze(){
   managed
@@ -373,8 +374,7 @@ activate(){
   confirm "确认数据库恢复成功或为原冻结主机，且另一台服务器已经停止写入"
   dc up -d db
   waitdb
-  dc up -d app
-  if ! ( health ); then dc stop app; die "激活失败，保持冻结"; fi
+  if ! dc up -d app || ! ( health ); then dc stop app || true; die "激活失败，保持冻结"; fi
   rm -f "$FROZEN"
   timer hourly
   say "服务已激活；先检查 HTTPS、账户、笔记与客户端备份，再逐台恢复同步"
@@ -392,13 +392,56 @@ update_app(){
   dc stop app
   backup
   cp "$ROOT/.env" "$ROOT/.env.previous"
+  touch "$STATE/update-in-progress"
   sed -i "s|^APP_IMAGE=.*|APP_IMAGE=$image|" "$ROOT/.env"
   validate_env "$ROOT/.env"
-  touch "$STATE/update-in-progress"
-  dc up -d app
-  if ! ( health ); then dc stop app; die "升级失败，保持冻结；请用升级前备份在空目标恢复，不能只降级镜像"; fi
+  if ! dc up -d app || ! ( health ); then dc stop app || true; die "升级失败，保持冻结；请用升级前备份在空目标恢复，不能只降级镜像"; fi
   rm -f "$STATE/update-in-progress" "$FROZEN"
   say "升级成功；PostgreSQL 镜像未改动"
+}
+update_db(){
+  managed
+  [[ ! -e "$FROZEN" ]] || die "当前冻结，禁止升级"
+  local image ver
+  image=$(pin postgres:16)
+  [[ "$image" != "$(val PG_IMAGE)" ]] || { say "已是当前 PG16 镜像"; return; }
+  ver=$(docker run --rm --entrypoint postgres "$image" --version)
+  [[ "$ver" =~ PostgreSQL\)\ 16\. ]] || die "目标不是 PostgreSQL 16，拒绝跨主版本升级"
+  confirm "仅更新 PostgreSQL 16 小版本，先停止应用并完成备份"
+  touch "$FROZEN"
+  dc stop app
+  backup
+  cp "$ROOT/.env" "$ROOT/.env.previous"
+  touch "$STATE/update-in-progress"
+  dc stop db
+  sed -i "s|^PG_IMAGE=.*|PG_IMAGE=$image|" "$ROOT/.env"
+  validate_env "$ROOT/.env"
+  dc up -d db
+  waitdb
+  if ! dc up -d app || ! ( health ); then dc stop app || true; die "数据库更新后的应用检查失败；保持冻结，禁止盲目降级"; fi
+  rm -f "$STATE/update-in-progress" "$FROZEN"
+  say "PostgreSQL 16 小版本更新完成"
+}
+prune_local(){
+  local days=${1:-7} r f h rh
+  [[ "$days" =~ ^[1-9][0-9]{0,2}$ ]] || die "保留天数必须为 1-999"
+  r=$(remote_value)
+  local -a files
+  mapfile -t files < <(find "$BACK" -maxdepth 1 -type f -name 'joplin-*.tar.gz.age' -printf '%f\n' | LC_ALL=C sort -r)
+  confirm "清理超过 $days 天且异地文件实时回读哈希一致的本地备份，至少保留最近三份；不删除远端"
+  for f in "${files[@]:3}"; do
+    f="$BACK/$f"
+    [[ -n $(find "$f" -mtime "+$days" -print) && -f "$f.uploaded" ]] || continue
+    h=$(sha256sum "$f"); h=${h%% *}
+    [[ $(cat "$f.uploaded") == "$h $r" ]] || continue
+    if rh=$(rcl cat "$r/$(basename "$f")" | sha256sum); then
+      [[ "$h" == "${rh%% *}" ]] || { say "异地校验失败，保留 $f"; continue; }
+      rm -- "$f" "$f.uploaded"
+      say "已清理 $f"
+    else
+      say "无法回读异地文件，保留 $f"
+    fi
+  done
 }
 download(){
   [[ $# == 1 && "$1" =~ ^joplin-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.tar\.gz\.age$ ]] || die "用法 jp download 备份文件名"
@@ -433,7 +476,8 @@ jp test FILE [KEY]               独立临时 PG 实际导入演练
 jp freeze                        停止应用并生成迁移最终备份
 jp restore FILE [KEY]            新服务器空目录恢复（不启动应用）
 jp activate                      确认旧主隔离后启动冻结实例
-jp update-app                    先备份再升级 Joplin
+jp update-app / update-db        先备份再升级 Joplin / PG16 小版本
+jp prune DAYS                    仅清理已回读验证的旧本地备份（最少保留3份）
 jp timer hourly|daily / timer-off  自动备份管理
 jp key-import KEY                导入原始 age 私钥（不覆盖）
 jp setup                         仅安装依赖与 Docker
@@ -448,18 +492,19 @@ menu(){
     echo "06 备份  07 异地配置  08 异地列表  09 下载"
     echo "10 验证  11 恢复演练  12 冻结迁移  13 恢复"
     echo "14 激活  15 更新应用  16 定时备份  17 关闭定时"
-    echo "18 重试异地上传  19 初始密码  20 导入私钥  00 退出"
+    echo "18 重试异地上传  19 初始密码  20 导入私钥"
+    echo "21 PostgreSQL 16 更新  22 清理本地旧备份  00 退出"
     ask "请选择: "
     local cmd= arg=
     case "$REPLY" in
       01|1) cmd=install;; 02|2) cmd=status;; 03|3) cmd=start;; 04|4) cmd=stop;; 05|5) cmd=logs;;
       06|6) cmd=backup;; 07|7) cmd=remote-config;; 08|8) cmd=remote-list;; 09|9) cmd=download;;
       10) cmd=verify;; 11) cmd=test;; 12) cmd=freeze;; 13) cmd=restore;; 14) cmd=activate;;
-      15) cmd=update-app;; 16) cmd=timer;; 17) cmd=timer-off;; 18) cmd=sync;; 19) cmd=admin-password;; 20) cmd=key-import;;
+      15) cmd=update-app;; 16) cmd=timer;; 17) cmd=timer-off;; 18) cmd=sync;; 19) cmd=admin-password;; 20) cmd=key-import;; 21) cmd=update-db;; 22) cmd=prune;;
       00|0) return;; *) continue;;
     esac
     case "$cmd" in
-      download|verify|test|restore|key-import|timer) ask "文件路径 / 文件名 / 周期(hourly,daily): "; arg=$REPLY; "$SELF" "$cmd" "$arg" || true;;
+      download|verify|test|restore|key-import|timer|prune) ask "文件路径 / 文件名 / 周期(hourly,daily) / 保留天数: "; arg=$REPLY; "$SELF" "$cmd" "$arg" || true;;
       *) "$SELF" "$cmd" || true;;
     esac
   done
@@ -490,6 +535,8 @@ case "$cmd" in
   restore) restore "$@";;
   activate) activate;;
   update-app) update_app;;
+  update-db) update_db;;
+  prune) prune_local "$@";;
   timer) need; timer "${1:-hourly}";;
   timer-off) systemctl disable --now joplin-backup.timer;;
   key-import) keyimport "$@";;
