@@ -1,22 +1,26 @@
 #!/usr/bin/env bash
-# Joplin Manager v1.0.12 - Debian/Ubuntu, single-node disaster recovery
+# Joplin Manager v1.0.13 - Debian/Ubuntu, single-node disaster recovery
 set -Eeuo pipefail
 umask 077
 ROOT=/opt/joplin
-STATE=/etc/joplin-manager
+STATE=$ROOT/config
+LEGACY_STATE=/etc/joplin-manager
 BACK=$ROOT/backup
 KEYDIR=$ROOT/key
 LEGACY_BACK=/var/backups/joplin
-LEGACY_KEY=$STATE/identity.txt
+LEGACY_KEY=$LEGACY_STATE/identity.txt
 SELF=/usr/local/bin/jp
 KEY=$KEYDIR/identity.txt
 REMOTE=$STATE/remote
 RC=$STATE/rclone.conf
 FROZEN=$STATE/frozen
+TIMER_STATE=$STATE/timer.conf
+UNIT_DIR=$STATE/systemd
+UNIT_LINK_DIR=/etc/systemd/system
 TMP=
 TEST_CONTAINER=
 RESTORE_STAGE=
-VERSION=1.0.12
+VERSION=1.0.13
 die(){ echo "[错误] $*" >&2; exit 1; }
 say(){ echo "[提示] $*"; }
 cleanup(){
@@ -27,8 +31,9 @@ cleanup(){
 trap cleanup EXIT
 trap 'echo "[错误] 操作失败（行 $LINENO），请检查日志；不会自动删除已有数据库。" >&2' ERR
 [[ $EUID -eq 0 ]] || die "请使用 root 或 sudo"
+[[ ! -L "$ROOT" && ! -L "$STATE" ]] || die "拒绝使用符号链接配置目录"
 mkdir -p "$STATE"
-chmod 700 "$STATE"
+chmod 700 "$ROOT" "$STATE"
 ask(){ read -r -p "$1" REPLY; }
 confirm(){
   printf '\n  %s\n  1  确认继续\n  0  取消操作（默认）\n' "$1"
@@ -39,16 +44,16 @@ dc(){ env -u APP_IMAGE -u PG_IMAGE -u APP_BASE_URL -u BIND_IP -u HOST_PORT -u PO
 val(){ sed -n "s/^$1=//p" "$ROOT/.env"; }
 need(){ [[ -f "$ROOT/.env" && -f "$ROOT/compose.yaml" ]] || die "尚未安装或恢复"; }
 prepare_dirs(){
-  [[ ! -L "$ROOT" && ! -L "$BACK" && ! -L "$KEYDIR" ]] || die "拒绝使用符号链接目录"
-  mkdir -p "$BACK" "$KEYDIR"
-  chmod 700 "$ROOT" "$BACK" "$KEYDIR"
+  [[ ! -L "$ROOT" && ! -L "$BACK" && ! -L "$KEYDIR" && ! -L "$STATE" ]] || die "拒绝使用符号链接目录"
+  mkdir -p "$BACK" "$KEYDIR" "$STATE"
+  chmod 700 "$ROOT" "$BACK" "$KEYDIR" "$STATE"
 }
 fresh_target(){
   [[ ! -e "$FROZEN" && ! -L "$ROOT" ]] || die "已有冻结标记或非标准目录；拒绝覆盖"
   if [[ -e "$ROOT" ]]; then
     [[ -d "$ROOT" ]] || die "部署路径不是目录"
-    [[ -z $(find "$ROOT" -mindepth 1 -maxdepth 1 ! -name key ! -name backup -print -quit) ]] || die "已有部署数据；只允许预先存在 key、backup 目录"
-    for d in "$BACK" "$KEYDIR"; do
+    [[ -z $(find "$ROOT" -mindepth 1 -maxdepth 1 ! -name key ! -name backup ! -name config -print -quit) ]] || die "已有部署数据；只允许预先存在 key、backup、config 目录"
+    for d in "$BACK" "$KEYDIR" "$STATE"; do
       [[ ! -L "$d" && ( ! -e "$d" || -d "$d" ) ]] || die "非法目录：$d"
     done
   fi
@@ -62,35 +67,69 @@ fresh_containers(){
     if docker container inspect "$n" >/dev/null 2>&1; then die "容器名称已占用：$n"; fi
   done
 }
-copy_legacy(){
-  # Only migrate an existing managed deployment. Never generate a replacement key.
-  [[ -f "$ROOT/.env" && -f "$ROOT/compose.yaml" ]] || return 0
-  [[ ! -f "$STATE/layout-paths-v103" ]] || return 0
-  cmp -s "$ROOT/compose.yaml" <(compose_legacy) || return 0
-  prepare_dirs
-  local f target tmp
-  if [[ -f "$LEGACY_KEY" ]]; then
-    if [[ -e "$KEY" ]]; then
-      cmp -s "$LEGACY_KEY" "$KEY" || die "新旧私钥不同，拒绝覆盖"
-    else
-      install -m 600 "$LEGACY_KEY" "$KEY"
+# Migrate legacy persistent files without overwriting conflicting destinations.
+# All callers hold the new operation lock, and the old lock while migrating.
+migrate_file(){
+  local src=$1 dst=$2 tmp
+  [[ ! -L "$src" && -f "$src" && ! -L "$dst" ]] || die "迁移文件异常：$src"
+  if [[ -e "$dst" ]]; then
+    [[ -f "$dst" ]] && cmp -s -- "$src" "$dst" || die "新旧文件内容不同，拒绝覆盖：$dst"
+  else
+    tmp=$(mktemp "$(dirname "$dst")/.migration.XXXXXXXX")
+    if ! cp -- "$src" "$tmp" || ! cmp -s -- "$src" "$tmp"; then
+      rm -f -- "$tmp"; die "迁移复制校验失败：$src"
     fi
+    chmod 600 "$tmp"
+    mv -- "$tmp" "$dst"
   fi
-  shopt -s nullglob
-  for f in "$LEGACY_BACK"/joplin-*.tar.gz.age "$LEGACY_BACK"/joplin-*.tar.gz.age.uploaded; do
-    target="$BACK/$(basename "$f")"
-    if [[ -e "$target" ]]; then
-      cmp -s "$f" "$target" || die "同名旧备份内容不同：$target"
-    else
-      tmp=$(mktemp "$BACK/.copy.XXXXXXXX")
-      if ! cp -- "$f" "$tmp" || ! cmp -s "$f" "$tmp"; then rm -f -- "$tmp"; die "旧备份复制失败：$f"; fi
-      chmod 600 "$tmp"
-      mv -- "$tmp" "$target"
+  chmod 600 "$dst"
+  rm -- "$src"
+}
+copy_legacy(){
+  local f target
+  [[ ! -L "$LEGACY_STATE" && ! -L "$LEGACY_BACK" ]] || die "旧目录是符号链接，拒绝自动迁移"
+  [[ ! -e "$LEGACY_STATE" || -d "$LEGACY_STATE" ]] || die "旧配置路径异常"
+  [[ ! -e "$LEGACY_BACK" || -d "$LEGACY_BACK" ]] || die "旧备份路径异常"
+  if [[ -d "$LEGACY_STATE" || -d "$LEGACY_BACK" ]]; then
+    prepare_dirs
+    # Check conflicts and reject unexpected non-regular entries before any move.
+    local -a srcs=() dsts=()
+    local i
+    if [[ -d "$LEGACY_STATE" ]]; then
+      while IFS= read -r -d '' f; do
+        case "$(basename "$f")" in
+          operation.lock) continue;;
+          identity.txt) target=$KEY;;
+          *) target="$STATE/$(basename "$f")";;
+        esac
+        [[ ! -L "$f" && -f "$f" && ! -L "$target" ]] || die "旧配置含非普通文件，请先核查：$f"
+        if [[ -e "$target" ]]; then
+          [[ -f "$target" ]] && cmp -s -- "$f" "$target" || die "新旧配置冲突，未覆盖：$target"
+        fi
+        srcs+=("$f"); dsts+=("$target")
+      done < <(find "$LEGACY_STATE" -mindepth 1 -maxdepth 1 -print0)
     fi
-  done
-  shopt -u nullglob
-  touch "$STATE/layout-paths-v103"
-  say "旧密钥和备份已兼容复制至新目录（原文件保留）"
+    if [[ -d "$LEGACY_BACK" ]]; then
+      while IFS= read -r -d '' f; do
+        target="$BACK/$(basename "$f")"
+        [[ ! -L "$f" && -f "$f" && ! -L "$target" ]] || die "旧备份目录含非普通文件，请先核查：$f"
+        if [[ -e "$target" ]]; then
+          [[ -f "$target" ]] && cmp -s -- "$f" "$target" || die "新旧备份冲突，未覆盖：$target"
+        fi
+        srcs+=("$f"); dsts+=("$target")
+      done < <(find "$LEGACY_BACK" -mindepth 1 -maxdepth 1 -print0)
+    fi
+    for ((i=0;i<${#srcs[@]};i++)); do
+      migrate_file "${srcs[i]}" "${dsts[i]}"
+    done
+    if [[ -d "$LEGACY_BACK" ]]; then rmdir -- "$LEGACY_BACK" || die "旧备份目录未清空，已保留"; fi
+    if [[ -d "$LEGACY_STATE" ]]; then
+      # No old script or backup process holds the old lock at this point.
+      rm -f -- "$LEGACY_STATE/operation.lock"
+      rmdir -- "$LEGACY_STATE" || die "旧配置目录未清空，已保留"
+    fi
+    say "旧配置、私钥及备份已迁入 $ROOT"
+  fi
 }
 temp(){ prepare_dirs; TMP=$(mktemp -d "$BACK/.work.XXXXXXXX"); }
 setup(){
@@ -249,29 +288,135 @@ health(){
   dc logs --tail=50 app >&2
   die "本地 Joplin /api/ping 未通过；检查 APP_BASE_URL 和日志"
 }
-timer(){
-  local schedule=${1:-hourly}
-  [[ "$schedule" == hourly || "$schedule" == daily ]] || die "仅支持每小时或每天（命令参数：hourly / daily）"
-  cat >/etc/systemd/system/joplin-backup.service <<'UNIT'
+# The real unit files and the desired schedule are portable under /opt/joplin.
+# Only the systemd registration links are outside the deployment directory.
+timer_write_state(){
+  local schedule=$1 tmp
+  tmp=$(mktemp "$STATE/.timer.XXXXXXXX")
+  printf '%s\n' "$schedule" >"$tmp"
+  chmod 600 "$tmp"
+  mv -f -- "$tmp" "$TIMER_STATE"
+}
+timer_read_state(){
+  [[ ! -L "$TIMER_STATE" && -f "$TIMER_STATE" ]] || die "自动备份配置文件异常"
+  local value
+  value=$(cat "$TIMER_STATE")
+  case "$value" in hourly|daily|off) printf '%s\n' "$value";; *) die "自动备份配置无效";; esac
+}
+timer_check_units(){
+  local f
+  f="$UNIT_LINK_DIR/joplin-backup.service"
+  if [[ -e "$f" || -L "$f" ]]; then
+    if [[ -L "$f" ]]; then
+      [[ "$(readlink -- "$f")" == "$UNIT_DIR/joplin-backup.service" ]] || die "定时服务链接指向未知位置，拒绝覆盖"
+    else
+      grep -Fxq "ExecStart=$SELF scheduled" "$f" || die "发现自定义定时服务，拒绝覆盖"
+    fi
+  fi
+  f="$UNIT_LINK_DIR/joplin-backup.timer"
+  if [[ -e "$f" || -L "$f" ]]; then
+    if [[ -L "$f" ]]; then
+      [[ "$(readlink -- "$f")" == "$UNIT_DIR/joplin-backup.timer" ]] || die "定时任务链接指向未知位置，拒绝覆盖"
+    else
+      grep -Eq '^OnCalendar=(hourly|daily)$' "$f" || die "发现自定义定时任务，拒绝覆盖"
+    fi
+  fi
+}
+timer_capture_legacy(){
+  local f="$UNIT_LINK_DIR/joplin-backup.timer" schedule enabled
+  [[ ! -e "$TIMER_STATE" && ! -L "$TIMER_STATE" ]] || return 0
+  [[ -f "$f" ]] || return 0
+  timer_check_units
+  schedule=$(sed -n 's/^OnCalendar=//p' "$f")
+  [[ "$schedule" == hourly || "$schedule" == daily ]] || die "旧定时周期不受支持"
+  enabled=$(systemctl is-enabled joplin-backup.timer 2>/dev/null) || true
+  if [[ "$enabled" == enabled || "$enabled" == enabled-runtime ]] || systemctl is-active --quiet joplin-backup.timer; then
+    timer_write_state "$schedule"
+  else
+    timer_write_state off
+  fi
+}
+timer_register(){
+  local schedule=$1
+  [[ "$schedule" == hourly || "$schedule" == daily ]] || die "定时周期无效"
+  timer_check_units
+  [[ ! -L "$UNIT_DIR" ]] || die "定时配置目录异常"
+  mkdir -p "$UNIT_DIR"
+  chmod 700 "$UNIT_DIR"
+  [[ ! -L "$UNIT_DIR/joplin-backup.service" && ! -L "$UNIT_DIR/joplin-backup.timer" ]] || die "定时配置文件异常"
+  if [[ -e "$UNIT_LINK_DIR/joplin-backup.timer" || -L "$UNIT_LINK_DIR/joplin-backup.timer" ]]; then
+    systemctl disable --now joplin-backup.timer
+  fi
+  cat >"$UNIT_DIR/joplin-backup.service" <<'UNIT'
 [Unit]
-Description=Joplin encrypted database backup
+Description=Joplin 加密数据库备份
 After=docker.service network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/jp scheduled
 UNIT
-  cat >/etc/systemd/system/joplin-backup.timer <<UNIT
+  cat >"$UNIT_DIR/joplin-backup.timer" <<UNIT
 [Unit]
-Description=Joplin backup timer
+Description=Joplin 自动备份
 [Timer]
 OnCalendar=$schedule
 Persistent=true
 [Install]
 WantedBy=timers.target
 UNIT
+  chmod 600 "$UNIT_DIR/joplin-backup.service" "$UNIT_DIR/joplin-backup.timer"
+  ln -sfn -- "$UNIT_DIR/joplin-backup.service" "$UNIT_LINK_DIR/joplin-backup.service"
+  ln -sfn -- "$UNIT_DIR/joplin-backup.timer" "$UNIT_LINK_DIR/joplin-backup.timer"
   systemctl daemon-reload
   systemctl enable --now joplin-backup.timer
-  systemctl restart joplin-backup.timer
+}
+timer(){
+  local schedule=${1:-hourly}
+  [[ "$schedule" == hourly || "$schedule" == daily ]] || die "仅支持每小时或每天（命令参数：hourly / daily）"
+  timer_register "$schedule"
+  timer_write_state "$schedule"
+  say "自动备份配置已保存到 $TIMER_STATE"
+}
+timer_off(){
+  timer_check_units
+  if [[ -e "$UNIT_LINK_DIR/joplin-backup.timer" || -L "$UNIT_LINK_DIR/joplin-backup.timer" ]]; then
+    systemctl disable --now joplin-backup.timer
+  fi
+  timer_write_state off
+  say "自动备份已关闭"
+}
+timer_reconcile(){
+  local desired f="$UNIT_LINK_DIR/joplin-backup.timer" svc="$UNIT_LINK_DIR/joplin-backup.service" actual schedule
+  [[ -e "$TIMER_STATE" || -L "$TIMER_STATE" ]] || return 0
+  desired=$(timer_read_state)
+  [[ -f "$ROOT/.env" && -f "$ROOT/compose.yaml" ]] || return 0
+  timer_check_units
+  if [[ "$desired" == off ]]; then
+    # Disabled legacy timers must also have their original files relocated.
+    if [[ -f "$f" && ! -L "$f" ]]; then
+      schedule=$(sed -n 's/^OnCalendar=//p' "$f")
+      [[ "$schedule" == hourly || "$schedule" == daily ]] || die "旧定时周期不受支持"
+      [[ ! -L "$UNIT_DIR" ]] || die "定时配置目录异常"
+      mkdir -p "$UNIT_DIR"; chmod 700 "$UNIT_DIR"
+      [[ ! -L "$UNIT_DIR/joplin-backup.timer" && ! -L "$UNIT_DIR/joplin-backup.service" ]] || die "定时配置文件异常"
+      systemctl disable --now joplin-backup.timer
+      install -m 600 "$f" "$UNIT_DIR/joplin-backup.timer"
+      if [[ -f "$svc" && ! -L "$svc" ]]; then install -m 600 "$svc" "$UNIT_DIR/joplin-backup.service"; fi
+      ln -sfn -- "$UNIT_DIR/joplin-backup.timer" "$f"
+      if [[ -f "$UNIT_DIR/joplin-backup.service" ]]; then ln -sfn -- "$UNIT_DIR/joplin-backup.service" "$svc"; fi
+      systemctl daemon-reload
+      say "已迁移关闭状态的自动备份配置"
+    elif systemctl is-active --quiet joplin-backup.timer; then
+      systemctl disable --now joplin-backup.timer
+    fi
+    return 0
+  fi
+  [[ ! -e "$FROZEN" ]] || return 0
+  actual=$(systemctl is-enabled joplin-backup.timer 2>/dev/null) || true
+  if [[ ! -L "$f" || ! -L "$svc" || ! -f "$f" || ! -f "$svc" || "$(sed -n 's/^OnCalendar=//p' "$f" 2>/dev/null)" != "$desired" || "$actual" != enabled ]] || ! systemctl is-active --quiet joplin-backup.timer; then
+    timer_register "$desired"
+    say "已恢复自动备份计划（无需重启 Joplin 或数据库）"
+  fi
 }
 install_app(){
   fresh_target
@@ -436,7 +581,6 @@ check_local_retention(){
   backup_name "$name" || die "非法备份文件名"
   [[ -f "$keep" && ! -L "$keep" && "$keep" == "$BACK/$name" ]] || die "当前备份不存在或不在备份目录"
   local -a dirs=("$BACK")
-  if [[ -f "$STATE/layout-paths-v103" && -d "$LEGACY_BACK" && ! -L "$LEGACY_BACK" ]]; then dirs+=("$LEGACY_BACK"); fi
   for dir in "${dirs[@]}"; do
     for f in "$dir"/joplin-*.tar.gz.age; do
       [[ -f "$f" && ! -L "$f" ]] || continue
@@ -453,7 +597,6 @@ prune_local_except(){
   local keep=$1 dir f name count=0
   local -a dirs=("$BACK")
   check_local_retention "$keep"
-  if [[ -f "$STATE/layout-paths-v103" && -d "$LEGACY_BACK" && ! -L "$LEGACY_BACK" ]]; then dirs+=("$LEGACY_BACK"); fi
   for dir in "${dirs[@]}"; do
     for f in "$dir"/joplin-*.tar.gz.age; do
       [[ "$f" != "$keep" && -f "$f" && ! -L "$f" ]] || continue
@@ -814,7 +957,7 @@ download(){
 uninstall_app(){
   local mode n id svc dir ids net owner count
   local -a owned=() networks=()
-  [[ "$ROOT" == /opt/joplin && "$STATE" == /etc/joplin-manager && "$LEGACY_BACK" == /var/backups/joplin ]] || die "非标准路径，拒绝卸载"
+  [[ "$ROOT" == /opt/joplin && "$STATE" == /opt/joplin/config && "$LEGACY_STATE" == /etc/joplin-manager && "$LEGACY_BACK" == /var/backups/joplin ]] || die "非标准路径，拒绝卸载"
   for dir in "$ROOT" "$STATE" "$LEGACY_BACK" "$BACK" "$KEYDIR"; do
     [[ ! -L "$dir" && ( ! -e "$dir" || -d "$dir" ) ]] || die "目录异常，拒绝卸载：$dir"
   done
@@ -823,7 +966,7 @@ uninstall_app(){
   if [[ -e "$ROOT/compose.yaml" ]]; then
     known_compose "$ROOT/compose.yaml" || die "检测到自定义 Compose，拒绝自动卸载"
   elif [[ -d "$ROOT" ]]; then
-    [[ -z $(find "$ROOT" -mindepth 1 -maxdepth 1 ! -name key ! -name backup -print -quit) ]] || die "缺少可识别的 Compose 且存在部署数据；请先手工核实，拒绝删除"
+    [[ -z $(find "$ROOT" -mindepth 1 -maxdepth 1 ! -name key ! -name backup ! -name config -print -quit) ]] || die "缺少可识别的 Compose 且存在部署数据；请先手工核实，拒绝删除"
   fi
   ids=$(docker ps -aq --filter label=com.docker.compose.project=joplin-managed)
   while IFS= read -r id; do
@@ -924,20 +1067,20 @@ for c in json.load(sys.stdin):
   if [[ "$mode" == 1 ]]; then
     # Keep only key and backup at the install root, plus legacy backup/key if present.
     if [[ -d "$ROOT" ]]; then
-      find "$ROOT" -mindepth 1 -maxdepth 1 ! -name backup ! -name key -exec rm -rf --one-file-system -- {} +
+      find "$ROOT" -mindepth 1 -maxdepth 1 ! -name backup ! -name key ! -name config -exec rm -rf --one-file-system -- {} +
     fi
     # Keep the legacy key if it differs; do not destroy access to old backup files.
-    find "$STATE" -mindepth 1 -maxdepth 1 ! -name operation.lock ! -name identity.txt -exec rm -rf --one-file-system -- {} +
+    find "$STATE" -mindepth 1 -maxdepth 1 ! -name operation.lock -exec rm -rf --one-file-system -- {} +
     say "已保留本地备份及解密私钥；恢复时重新配置 WebDAV。"
     if [[ -d "$LEGACY_BACK" ]]; then say "旧版备份目录保留：$LEGACY_BACK"; fi
   else
-    rm -rf --one-file-system -- "$ROOT" "$LEGACY_BACK"
+    find "$ROOT" -mindepth 1 -maxdepth 1 ! -name config -exec rm -rf --one-file-system -- {} +
     find "$STATE" -mindepth 1 -maxdepth 1 ! -name operation.lock -exec rm -rf --one-file-system -- {} +
     say "本地部署、备份、私钥和管理配置已清理。远端备份未删除。"
   fi
   # Images are cache, not data. Never force-remove or prune shared images.
   say "卸载完成；Docker 镜像缓存、Docker/Compose 和其他项目未修改。"
-  say "管理脚本 $SELF 保留；状态目录仅保留操作锁（及所选保留的旧私钥）。执行 jp install 重新安装，或 jp restore 恢复。"
+  say "管理脚本 $SELF 保留；配置目录仅保留运行锁。执行 jp install 重新安装，或 jp restore 恢复。"
 }
 status(){
   say "管理器 $VERSION | 数据目录 $ROOT | 备份目录 $BACK"
@@ -1079,6 +1222,7 @@ jp prune                         校验最新备份后，仅保留一份（本�
 jp timer hourly|daily / timer-off  自动备份管理
 jp key-import KEY                导入原始 age 私钥（不覆盖）
 jp setup                         检查 Docker/Compose，补齐备份工具依赖
+jp migrate-layout                自动迁移旧配置并恢复定时任务
 jp uninstall                     卸载 Joplin/PG16，可选彻底清理本地数据，保留 jp
 jp help                          显示命令
 HELP
@@ -1272,14 +1416,30 @@ menu(){
   done
 }
 cmd=${1:-menu}
-if [[ "$cmd" == menu ]]; then menu; exit; fi
 shift || true
-# Serialize mutations, restores and scheduled backups.
+# Serialize all commands; the menu migrates first, then releases the lock.
+[[ ! -L "$STATE/operation.lock" ]] || die "运行锁路径异常"
 exec 9>"$STATE/operation.lock"
 flock -w 60 9 || die "另一项操作进行中，请稍后重试"
-if [[ "$cmd" != uninstall ]]; then copy_legacy; fi
+if [[ -d "$LEGACY_STATE" ]]; then
+  [[ ! -L "$LEGACY_STATE" && ! -L "$LEGACY_STATE/operation.lock" ]] || die "旧运行锁路径异常"
+  exec 8>"$LEGACY_STATE/operation.lock"
+  flock -w 60 8 || die "旧版本操作尚未结束，请稍后重试"
+fi
+copy_legacy
+timer_capture_legacy
+case "$cmd" in
+  uninstall|timer|timer-off|scheduled) ;;
+  *) timer_reconcile;;
+esac
+if [[ "$cmd" == menu ]]; then
+  exec 8>&- 9>&-
+  menu
+  exit
+fi
 case "$cmd" in
   setup) setup;;
+  migrate-layout) say "持久化配置和数据目录检查完成：$ROOT";;
   install) install_app;;
   status) status;;
   start) managed; if [[ -e "$FROZEN" ]]; then activate; else dc up -d; health; fi;;
@@ -1304,7 +1464,7 @@ case "$cmd" in
   uninstall) uninstall_app;;
   prune) prune_local "$@";;
   timer) need; timer "${1:-hourly}";;
-  timer-off) systemctl disable --now joplin-backup.timer;;
+  timer-off) timer_off;;
   key-import) if ! command -v age-keygen >/dev/null 2>&1; then apt-get update; apt-get install -y --no-install-recommends age; fi; keyimport "$@";;
   help|-h|--help) helptext;;
   *) helptext; die "未知命令";;
