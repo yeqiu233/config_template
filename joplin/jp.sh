@@ -567,7 +567,8 @@ restore_menu(){
   fresh_target
   setup
   prepare_dirs
-  local source file latest= listing name r
+  ui_init
+  local source file latest= listing name r identity="$KEY"
   printf '  1  本地备份\n  2  WebDAV / 异地备份\n  0  返回\n'
   ask "请选择备份来源 [1/2/0]："
   source=$REPLY
@@ -614,9 +615,9 @@ restore_menu(){
   if [[ ! -f "$KEY" ]]; then
     ask "请输入旧服务器解密私钥的完整路径（回车取消）："
     [[ -n "$REPLY" ]] || return 0
-    keyimport "$REPLY"
+    identity=$REPLY
   fi
-  restore "$file" "$KEY"
+  restore "$file" "$identity"
 }
 freeze(){
   managed
