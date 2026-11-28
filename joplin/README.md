@@ -1,4 +1,4 @@
-# Joplin Server 管理工具 v1.0.2
+# Joplin Server 管理工具 v1.0.3
 
 面向 Debian / Ubuntu 的个人自托管与灾难恢复方案。独立于 IP Sync、sing-box 和其他项目。
 仅管理本工具全新安装或恢复的实例；不接管已有的自定义 Joplin/PostgreSQL 实例。
@@ -17,11 +17,11 @@ jp install
 
 **前置要求：请自行安装 Docker Engine 和 Docker Compose V2，并确保 Docker 服务已经运行。** 脚本只检查 Docker、Compose V2 和 Docker 服务可用性；缺失或不可用时直接提示退出，不安装、升级、启动、重启 Docker，不修改 Docker 软件源或服务配置。仅按需安装 ca-certificates、curl、openssl、age、rclone、python3、util-linux 等管理与备份依赖。新服务器迁移恢复同样适用。首次部署将拉取官方 joplin/server（可指定版本标签）和 postgres:16，并锁定实际镜像 digest，禁止未经管理的跨主版本升级。需支持 Docker、systemd、APT，镜像须支持服务器的 CPU 架构。
 
-输入外部地址（例如 https://joplin.example.com）、监听 IPv4 和宿主机端口。默认绑定 0.0.0.0:22300（全 IPv4 网卡，安装与恢复均适配 NPM）。可按需填写 NPM 可达的宿主机内网 IP。使用全网卡监听时需确认已在防火墙限制直连（Docker 端口发布可能绕过普通 UFW 规则，需核查实际 Docker 防火墙规则）。禁止将数据库端口暴露到公网。
+输入外部地址（例如 https://joplin.example.com）、监听 IPv4 和宿主机端口。默认绑定 0.0.0.0:30001（全 IPv4 网卡，安装与恢复均适配 NPM）。可按需填写 NPM 可达的宿主机内网 IP。使用全网卡监听时需确认已在防火墙限制直连（Docker 端口发布可能绕过普通 UFW 规则，需核查实际 Docker 防火墙规则）。禁止将数据库端口暴露到公网。
 
 NPM 代理：外部域名、HTTP 上游、Joplin 宿主机内网 IP、配置的宿主端口。SSL 选择证书并启用 Force SSL。Advanced 可按需配置 client_max_body_size 200m; proxy_read_timeout 300s; proxy_send_timeout 300s;。APP_BASE_URL 必须与客户端地址完全一致（含非标准端口）。工具只支持域名或 IPv4 根路径，不支持 URL 子路径和 IPv6。
 
-首次访问前配置 HTTPS，管理员 admin@localhost，运行 jp admin-password 获取生成的初始密码（仅用于首次登录，不代表当前密码）。登录后立刻修改密码、创建普通用户、确认管理员默认密码不再可用；某些旧版本可能使用默认 admin 密码，故不要公开未初始化的服务。客户端同步目标选择 Joplin Server。使用新用户测试后再迁移已有笔记。
+首次访问前配置 HTTPS，管理员 admin@localhost，初始密码 admin（仅全新安装，官方登录邮箱是 admin@localhost，不是单独的 admin；旧版安装可能使用生成的密码）。登录后立刻修改密码、创建普通用户、确认管理员默认密码不再可用。不要公开未初始化的服务。客户端同步目标选择 Joplin Server。使用新用户测试后再迁移已有笔记。
 
 ## 目录与运行机制
 
@@ -31,19 +31,20 @@ NPM 代理：外部域名、HTTP 上游、Joplin 宿主机内网 IP、配置的�
 | /opt/joplin/compose.yaml | 生成的 Compose 配置 |
 | /opt/joplin/.env | 私有配置、固定镜像、数据库密码 |
 | /opt/joplin/data/postgres | PostgreSQL 16 持久化数据 |
-| /var/backups/joplin | 加密备份文件 |
-| /etc/joplin-manager | 私钥、rclone 配置、冻结标记、锁 |
+| /opt/joplin/backup | 加密备份文件 |
+| /opt/joplin/key/identity.txt | age 私钥（必须独立离线保存） |
+| /etc/joplin-manager | rclone 配置、冻结标记、锁 |
 | joplin-backup.timer | systemd 定时器 |
 
-不修改已有 Compose 项目，不暴露数据库端口。使用默认数据库存储方式，笔记、附件、用户及共享等服务端数据都在数据库内。不能直接用于已自定义 Filesystem/S3 存储的实例；额外存储、证书、反代、DNS、客户端本地资料均需分别备份。
+Compose 服务名仍为 db、app，容器固定名称 PostgreSQL16、joplin-server；内部 Joplin 端口 22300，宿主端口默认 30001。不修改其他 Compose 项目，不暴露数据库端口。使用默认数据库存储方式，笔记、附件、用户及共享等服务端数据都在数据库内。不能直接用于已自定义 Filesystem/S3 存储的实例；额外存储、证书、反代、DNS、客户端本地资料均需分别备份。
 
 ## 备份与异地存储
 
-1. 安装后先把 /etc/joplin-manager/identity.txt 的 age 私钥安全复制到至少两个独立位置，如离线设备和密码管理器。**私钥丢失时无法解密任何备份。** 不要发送到公开仓库，也不要与备份放在同一个 WebDAV 目录。rclone 登录凭据另行保管。
+1. 安装后先把 /opt/joplin/key/identity.txt 的 age 私钥安全复制到至少两个独立位置，如离线设备和密码管理器。**私钥丢失时无法解密任何备份。** 不要发送到公开仓库，也不要与备份放在同一个 WebDAV 目录。rclone 登录凭据另行保管。
 2. 执行 jp remote-config，按 rclone config 菜单新建 remote，例如名称 webdav、类型 webdav，配置 HTTPS 地址、服务类型、用户与密码。回到脚本时填写 webdav:joplin-backups（建议每个独立 Joplin 实例使用不同目录）。也支持其他 rclone 后端。
 3. 执行 jp backup；本地备份后上传，重新读取整个远端文件并比较 SHA256。上传失败不删除本地文件，命令报错，后续定时任务或 jp sync 重试。没有配置异地目录时仅生成本地备份，不能防整机丢失。
 4. jp timer hourly（默认）或 jp timer daily。通过 jp status、journalctl -u joplin-backup.service -n 100 --no-pager、jp remote-list 检查最后成功时间和异地文件。定期检查远端真实可读，不要仅依赖历史上传凭据。
-5. 至少做一次独立恢复演练：jp test /var/backups/joplin/文件名.tar.gz.age。最好在另一台服务器从 WebDAV 下载后，用离线私钥演练。演练将实际导入隔离的 PostgreSQL，检查 items 表；不等于验证完整客户端同步。再使用独立测试实例核对登录、笔记与附件。
+5. 至少做一次独立恢复演练：jp test /opt/joplin/backup/文件名.tar.gz.age。最好在另一台服务器从 WebDAV 下载后，用离线私钥演练。演练将实际导入隔离的 PostgreSQL，检查 items 表；不等于验证完整客户端同步。再使用独立测试实例核对登录、笔记与附件。
 
 每个归档含 database.dump、.env、compose.yaml、manifest、SHA256SUMS，采用 pg_dump -Fc 在线一致性逻辑备份、age 公钥加密；不复制运行中的 PostgreSQL 数据目录。上传仅加密归档，不上传解密密钥。备份临时目录仅 root 可读，正常退出会清理；异常断电可能残留 .work.*，检查没有运行任务后再手工清理。
 
@@ -69,11 +70,11 @@ jp key-import /安全位置/identity.txt
 jp remote-config
 jp remote-list
 jp download joplin-实际文件名.tar.gz.age
-jp test /var/backups/joplin/joplin-实际文件名.tar.gz.age
-jp restore /var/backups/joplin/joplin-实际文件名.tar.gz.age
+jp test /opt/joplin/backup/joplin-实际文件名.tar.gz.age
+jp restore /opt/joplin/backup/joplin-实际文件名.tar.gz.age
 ```
 
-恢复默认采用备份内的 Joplin/PG 镜像 digest，允许调整域名、绑定 IP、宿主端口。只允许 /opt/joplin 不存在且没有冻结标记的目标，绝不覆盖现有实例。恢复前验证 age 认证、归档结构及校验和，pg_restore 使用单事务及遇错停止。恢复后先保持 Joplin 停止。确认旧主不可能重新对外写入，且客户端已有独立备份，再执行：
+恢复默认采用备份内的 Joplin/PG 镜像 digest，允许调整域名、绑定 IP、宿主端口；迁移时默认 0.0.0.0:30001，保留数据库中的所有现有账号和密码。只允许 /opt/joplin 不存在或仅含 key、backup 目录、没有已有 Compose 容器且没有冻结标记的目标，绝不覆盖现有实例。恢复前验证 age 认证、归档结构及校验和，pg_restore 使用单事务及遇错停止。恢复后先保持 Joplin 停止。确认旧主不可能重新对外写入，且客户端已有独立备份，再执行：
 
 ```bash
 jp activate
@@ -99,6 +100,17 @@ jp backup
 - 若恢复或升级失败，脚本保留目录和冻结标记。查看 jp logs、Docker 数据库日志、备份状态，保存现场。建议在另一台空服务器恢复升级前归档；若必须在同一主机恢复，先停止原 Compose 项目、归档整个 /opt/joplin 和状态目录，确认无原容器/网络与端口冲突后再建立空目标。不要删除原数据或自行清除 in-progress 标记来强制启动。
 - 逻辑备份理论上可迁往其他 CPU 架构，但脚本按原镜像 digest 拉取：如果对应架构不支持或旧镜像已下架，须人工准备兼容镜像并验证，脚本不会擅自换版本。建议对关键历史版本额外离线保存镜像。
 
+## 从 V1.0.2 及更早版本升级
+
+更新管理脚本（不需要重新安装 Docker 或 Joplin）：
+
+```bash
+curl -fL --retry 3 https://raw.githubusercontent.com/yeqiu233/config_template/main/joplin/jp.sh -o /tmp/jp.sh && bash -n /tmp/jp.sh && install -m 755 /tmp/jp.sh /usr/local/bin/jp
+jp upgrade-layout
+```
+
+也可在菜单选择 23 更新部署参数。升级过程中首先复制旧位置的 age 私钥与加密备份，原文件保留；存在同名但内容不一致的文件时拒绝覆盖。旧版备份的 Compose 模板与初始随机密码仍兼容验证和恢复。脚本在停应用、完成一次备份之后，更新容器名称及宿主端口，继续使用原数据库目录及数据库镜像，不修改已存在的管理员/普通用户密码。更新完成后将 NPM 上游端口调整为 30001（或实际输入端口）。更新存在短暂停机；故障时保持冻结并保留原配置和备份。确认服务及备份均正常之前不要删除旧路径文件。
+
 ## 命令
 
 运行 jp 进入中文菜单；jp help 查看命令。常用：
@@ -118,6 +130,7 @@ jp timer-off
 jp prune 7
 jp update-app
 jp update-db
+jp upgrade-layout
 jp logs
 ```
 
