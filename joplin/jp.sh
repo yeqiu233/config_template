@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Joplin Manager v1.0.9 - Debian/Ubuntu, single-node disaster recovery
+# Joplin Manager v1.0.10 - Debian/Ubuntu, single-node disaster recovery
 set -Eeuo pipefail
 umask 077
 ROOT=/opt/joplin
@@ -16,7 +16,7 @@ FROZEN=$STATE/frozen
 TMP=
 TEST_CONTAINER=
 RESTORE_STAGE=
-VERSION=1.0.9
+VERSION=1.0.10
 die(){ echo "[错误] $*" >&2; exit 1; }
 say(){ echo "[提示] $*"; }
 cleanup(){
@@ -874,11 +874,122 @@ status(){
   if [[ -s "$REMOTE" ]]; then say "异地：$(remote_value)"; else say "异地：未配置"; fi
   ls -lt "$BACK"/joplin-*.tar.gz.age 2>/dev/null | head -n 10 || true
 }
+# Recover existing administrator credentials; never create or replace a user ID.
+admin_manage(){
+  managed
+  [[ ! -e "$FROZEN" ]] || die "当前处于冻结状态，请先完成恢复或升级"
+  local rows id candidate email='' name='' mode='' pw='' repeat='' hash='' result bytes
+  local -a ids=()
+  local -a db=(dc exec -T db psql -X -v ON_ERROR_STOP=1 -U joplin -d joplin)
+  rows=$("${db[@]}" -At -c 'SELECT id FROM public.users WHERE is_admin=1 ORDER BY id;') || die "无法读取管理员账号，请先启动数据库"
+  [[ -n "$rows" ]] || die "数据库中没有管理员账号"
+  mapfile -t ids <<< "$rows"
+  printf '\n  当前管理员（实时读取数据库）\n'
+  "${db[@]}" -c 'SELECT id, email AS login_email, full_name FROM public.users WHERE is_admin=1 ORDER BY id;'
+  printf '\n  1  仅修改登录账号（Email）\n  2  仅重置密码\n  3  同时修改账号和密码\n  4  修改管理员昵称（Full name）\n  0  返回\n'
+  ask '请选择 [1/2/3/4/0]：'
+  case "$REPLY" in
+    1) mode=email;; 2) mode=password;; 3) mode=both;; 4) mode=name;;
+    0|'') return 0;; *) die "无效选项";;
+  esac
+  if (( ${#ids[@]} == 1 )); then
+    id=${ids[0]}
+  else
+    ask '请输入上方需要修改的管理员 ID：'
+    id=''
+    for candidate in "${ids[@]}"; do
+      if [[ "$candidate" == "$REPLY" ]]; then id=$candidate; break; fi
+    done
+    [[ -n "$id" ]] || die "未选择有效管理员"
+  fi
+  if [[ "$mode" == email || "$mode" == both ]]; then
+    ask '请输入新的登录账号（Email，例如 admin@localhost）：'
+    email=${REPLY,,}
+    [[ ${#email} -le 254 && "$email" =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+$ ]] || die "请输入有效的邮箱格式账号"
+  fi
+  if [[ "$mode" == name ]]; then
+    ask '请输入新的管理员昵称：'
+    name=$REPLY
+    [[ -n "$name" && ${#name} -le 256 ]] || die "昵称不能为空或超过 256 字符"
+  fi
+  if [[ "$mode" == password || "$mode" == both ]]; then
+    read -r -s -p '请输入新密码（建议强密码，至少 8 字节）：' pw; printf '\n'
+    read -r -s -p '请再次输入新密码：' repeat; printf '\n'
+    [[ "$pw" == "$repeat" ]] || die "两次输入的密码不一致"
+    bytes=$(printf '%s' "$pw" | wc -c)
+    (( bytes >= 8 && bytes <= 72 )) || die "密码须为 8–72 字节（bcrypt 限制）"
+    unset repeat
+  fi
+  say "目标管理员 ID：$id"
+  [[ -z "$email" ]] || say "新登录账号：$email"
+  [[ -z "$name" ]] || say "新昵称：$name"
+  say "仅修改该管理员，不修改数据库连接密码、笔记或部署配置。修改登录凭据会注销该管理员已有会话。"
+  confirm '确认修改该管理员'
+  if [[ "$mode" == password || "$mode" == both ]]; then
+    # Use the installed Joplin image's own auth module. Password travels via
+    # stdin, not Docker arguments or environment variables.
+    hash=$(printf '%s' "$pw" | dc exec -T app node -e '
+      const fs = require("fs");
+      const path = require("path");
+      const paths = [
+        path.resolve("dist/utils/auth.js"),
+        path.resolve("packages/server/dist/utils/auth.js"),
+        "/home/joplin/packages/server/dist/utils/auth.js"
+      ];
+      const auth = require(paths.find(p => fs.existsSync(p)) || paths[0]);
+      (async () => {
+        const password = fs.readFileSync(0, "utf8");
+        const hash = await auth.hashPassword(password);
+        if (!await auth.checkPassword(password, hash)) throw Error("hash verification failed");
+        process.stdout.write(hash);
+      })().catch(() => { process.stderr.write("Joplin password hashing failed\n"); process.exit(1); });
+    ') || die "无法生成密码哈希，请确认 Joplin 容器正在运行且版本兼容；数据库未修改"
+    unset pw
+    [[ "$hash" =~ ^\$2[aby]\$10\$[./A-Za-z0-9]{53}$ ]] || die "密码哈希格式异常；数据库未修改"
+  fi
+  # psql variable interpolation quotes values as SQL literals. Send the hash
+  # via stdin; do not include it in process arguments.
+  result=$(
+    {
+      printf "\\\\set pw '%s'\n" "$hash"
+      cat <<'SQL'
+BEGIN;
+SET LOCAL lock_timeout = '10s';
+LOCK TABLE public.users IN SHARE ROW EXCLUSIVE MODE;
+UPDATE public.users AS u
+SET email = CASE WHEN :'mode' IN ('email','both') THEN :'email' ELSE u.email END,
+    full_name = CASE WHEN :'mode' = 'name' THEN :'name' ELSE u.full_name END,
+    password = CASE WHEN :'mode' IN ('password','both') THEN :'pw' ELSE u.password END,
+    email_confirmed = CASE WHEN :'mode' IN ('email','both') THEN 1 ELSE u.email_confirmed END,
+    must_set_password = CASE WHEN :'mode' IN ('password','both') THEN 0 ELSE u.must_set_password END,
+    updated_time = (extract(epoch FROM clock_timestamp()) * 1000)::bigint
+WHERE u.id = :'uid' AND u.is_admin = 1
+  AND (:'mode' NOT IN ('email','both') OR NOT EXISTS (
+    SELECT 1 FROM public.users AS other
+    WHERE lower(other.email) = lower(:'email') AND other.id <> u.id
+  ))
+RETURNING u.id AS changed_id
+\gset
+DELETE FROM public.sessions WHERE user_id = :'changed_id' AND :'mode' <> 'name';
+DELETE FROM public.key_values WHERE key = 'newEmail::' || :'changed_id' AND :'mode' <> 'name';
+DELETE FROM public.tokens AS t WHERE t.user_id = :'changed_id' AND :'mode' <> 'name'
+  AND (to_jsonb(t)->>'purpose' IS NULL OR to_jsonb(t)->>'purpose' IN ('email_change','password_reset','account_confirmation'));
+COMMIT;
+SELECT email FROM public.users WHERE id = :'changed_id';
+SQL
+    } | "${db[@]}" -qAt -v "uid=$id" -v "mode=$mode" -v "email=$email" -v "name=$name"
+  ) || die "管理员修改失败（账号可能已被占用或数据库版本不兼容）；请检查上方错误"
+  unset hash
+  [[ -n "$result" ]] || die "未能读取修改结果，请重新查看管理员列表"
+  say "管理员修改成功，当前登录账号：$result"
+  say "无需重启容器；如修改了登录凭据，请使用新账号或密码重新登录。"
+}
+
 helptext(){
 cat <<'HELP'
 jp install                      检查 Docker 环境、安装 PG16 与 Joplin
 jp status / start / stop / logs   状态、启动、停止、日志
-jp admin-password                显示首次管理员密码（修改后不再有效）
+jp admin-manage                  查看管理员、修改登录账号/密码/昵称
 jp backup / sync                 本地加密备份、重试异地上传
 jp remote-config / remote-list   配置 rclone 异地存储、列出文件
 jp download NAME                 下载指定异地备份
@@ -1012,7 +1123,7 @@ ui_render(){
   ui_option 12 解密私钥管理
   ui_section '系统维护'
   ui_pair 13 '更新 Joplin' 14 '更新 PostgreSQL 16'
-  ui_pair 15 查看初始密码 16 更新部署参数
+  ui_pair 15 管理员账号管理 16 更新部署参数
   ui_option 17 卸载程序
   printf '\n'
   ui_rule
@@ -1045,7 +1156,7 @@ menu(){
       01|1) cmd=install;; 02|2) cmd=status;; 03|3) cmd=start;; 04|4) cmd=stop;; 05|5) cmd=logs;;
       06|6) cmd=backup;; 07|7) cmd=restore-menu;; 08|8) cmd=timer-menu;; 09|9) cmd=remote-config;;
       10) cmd=remote-list;; 11) cmd=sync;; 12) cmd=key-menu;;
-      13) cmd=update-app;; 14) cmd=update-db;; 15) cmd=admin-password;; 16) cmd=upgrade-layout;; 17) cmd=uninstall;;
+      13) cmd=update-app;; 14) cmd=update-db;; 15) cmd=admin-manage;; 16) cmd=upgrade-layout;; 17) cmd=uninstall;;
       00|0|q|Q) return 0;;
       *) printf '  %s无效选项，请重新输入。%s\n' "$UI_YELLOW" "$UI_RESET"; read -r -p '  按 Enter 返回菜单…' REPLY || return 0; continue;;
     esac
@@ -1100,7 +1211,7 @@ case "$cmd" in
   start) managed; if [[ -e "$FROZEN" ]]; then activate; else dc up -d; health; fi;;
   stop) need; dc stop;;
   logs) need; dc logs --tail=150;;
-  admin-password) need; val DEFAULT_ADMIN_PASSWORD;;
+  admin-manage|admin-password) admin_manage;;
   backup) backup;;
   scheduled) if [[ -e "$FROZEN" ]]; then say "冻结期间跳过定时备份"; else backup; fi;;
   sync) sync_remote;;
