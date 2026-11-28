@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Joplin Manager v1.0.7 - Debian/Ubuntu, single-node disaster recovery
+# Joplin Manager v1.0.8 - Debian/Ubuntu, single-node disaster recovery
 set -Eeuo pipefail
 umask 077
 ROOT=/opt/joplin
@@ -15,7 +15,7 @@ RC=$STATE/rclone.conf
 FROZEN=$STATE/frozen
 TMP=
 TEST_CONTAINER=
-VERSION=1.0.7
+VERSION=1.0.8
 die(){ echo "[错误] $*" >&2; exit 1; }
 say(){ echo "[提示] $*"; }
 cleanup(){
@@ -171,6 +171,25 @@ networks:
     driver: bridge
 YAML
 }
+normalize_base_url(){
+  local raw=$1
+  # Accept a bare domain or domain:port, default to HTTPS for NPM.
+  raw="${raw#"${raw%%[![:space:]]*}"}"
+  raw="${raw%"${raw##*[![:space:]]}"}"
+  raw="${raw%/}"
+  [[ -n "$raw" ]] || die "域名不能为空"
+  case "$raw" in
+    http://*|https://*) ;;
+    *://*) die "仅支持 HTTP 或 HTTPS";;
+    *) raw="https://$raw";;
+  esac
+  if [[ ! "$raw" =~ ^https?://[A-Za-z0-9.-]+(:([0-9]{1,5}))?$ ]]; then
+    die "请输入域名或域名:端口，不要包含路径、查询参数或空格"
+  fi
+  local port=${BASH_REMATCH[2]:-}
+  if [[ -n "$port" ]] && (( 10#$port < 1 || 10#$port > 65535 )); then die "域名端口无效"; fi
+  printf '%s\n' "$raw"
+}
 validate_env(){
 python3 - "$1" <<'PY'
 import sys,re,ipaddress,urllib.parse
@@ -257,7 +276,9 @@ install_app(){
   fi
   keygen
   local base ip port tag app pg
-  ask "外部访问地址（如 https://joplin.example.com，不含末尾 /）: "; base=$REPLY
+  ask "请输入访问域名（如 joplin.example.com，自动使用 HTTPS）: "
+  base=$(normalize_base_url "$REPLY")
+  say "外部访问地址：$base"
   ask "监听 IPv4 [0.0.0.0]（适配 NPM；也可填写宿主机内网IP）: "; ip=${REPLY:-0.0.0.0}
   [[ "$ip" != 0.0.0.0 ]] || confirm "全网卡监听可能直接暴露服务，请先配置防火墙"
   ask "宿主端口 [30001]: "; port=${REPLY:-30001}
@@ -501,7 +522,9 @@ restore(){
   fresh_containers
   unpack "$1" "${2:-$KEY}"
   local base ip port
-  ask "恢复后外部地址 [原地址]: "; base=${REPLY:-$(sed -n 's/^APP_BASE_URL=//p' "$TMP/.env")}
+  ask "恢复后访问域名 [回车保留原地址，输入新域名自动使用 HTTPS]: "
+  base=$(normalize_base_url "${REPLY:-$(sed -n 's/^APP_BASE_URL=//p' "$TMP/.env")}")
+  say "恢复后外部访问地址：$base"
   ask "新服务器监听IPv4 [0.0.0.0]（适配 NPM）: "; ip=${REPLY:-0.0.0.0}
   [[ "$ip" != 0.0.0.0 ]] || confirm "确认防火墙限制直连"
   ask "新服务器宿主端口 [30001]: "; port=${REPLY:-30001}
