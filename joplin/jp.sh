@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Joplin Manager v1.0.8 - Debian/Ubuntu, single-node disaster recovery
+# Joplin Manager v1.0.9 - Debian/Ubuntu, single-node disaster recovery
 set -Eeuo pipefail
 umask 077
 ROOT=/opt/joplin
@@ -15,12 +15,14 @@ RC=$STATE/rclone.conf
 FROZEN=$STATE/frozen
 TMP=
 TEST_CONTAINER=
-VERSION=1.0.8
+RESTORE_STAGE=
+VERSION=1.0.9
 die(){ echo "[错误] $*" >&2; exit 1; }
 say(){ echo "[提示] $*"; }
 cleanup(){
   if [[ -n "$TEST_CONTAINER" ]]; then docker rm -f -v "$TEST_CONTAINER" >/dev/null 2>&1 || true; fi
   if [[ -n "$TMP" ]]; then rm -rf -- "$TMP"; fi
+  if [[ -n "$RESTORE_STAGE" ]]; then rm -rf -- "$RESTORE_STAGE"; fi
 }
 trap cleanup EXIT
 trap 'echo "[错误] 操作失败（行 $LINENO），请检查日志；不会自动删除已有数据库。" >&2' ERR
@@ -328,7 +330,7 @@ remote_config(){
   rcl lsf "$r" >/dev/null
   confirm "确认此目录仅供当前 Joplin 实例使用；每次验证新备份后自动删除本目录旧 Joplin 备份，仅保留一份"
   printf '%s\n' "${r%/}" >"$REMOTE"
-  sync_remote
+  if [[ "${1:-}" != --restore ]]; then sync_remote; fi
 }
 upload(){
   local f=$1 r name localhash remotehash
@@ -537,7 +539,7 @@ p.write_text("".join(k+"="+v+"\n" for k,v in d.items()))
 PY
   validate_env "$TMP/.env"
   keyimport "${2:-$KEY}"
-  confirm "确认目标为空且要导入备份；原服务器应隔离，客户端应暂停同步"
+  confirm "确认恢复此备份到空服务器；客户端已暂停同步，旧服务器不再接收写入"
   prepare_dirs
   touch "$FROZEN"
   touch "$STATE/restore-in-progress"
@@ -551,8 +553,70 @@ PY
   dc exec -T db psql -X -v ON_ERROR_STOP=1 -U joplin -d joplin -c 'SELECT count(*) AS items FROM public.items;'
   rm -f "$STATE/restore-in-progress"
   touch "$STATE/restore-complete"
-  say "数据库已恢复，应用仍停止。确认原服务器不会再写入、客户端已备份后，执行 jp activate。"
-  say "恢复前后的远端设置需重新配置：jp remote-config"
+  say "数据库恢复成功，正在启动 Joplin..."
+  if ! dc up -d app || ! ( health ); then dc stop app || true; die "数据库已恢复，但应用启动失败；修复后使用启动服务重试"; fi
+  rm -f "$FROZEN"
+  rm -rf -- "$TMP"; TMP=
+  timer hourly
+  say "Joplin 已启动且本地健康检查通过；请检查外部 HTTPS、账户与笔记后恢复客户端同步"
+  say "正在生成恢复后的完整备份，验证成功后清理旧备份..."
+  backup
+  say "恢复完成；已配置的异地备份同步完成（未配置时仅保留本地）"
+}
+restore_menu(){
+  fresh_target
+  setup
+  prepare_dirs
+  local source file latest= listing name r
+  printf '  1  本地备份\n  2  WebDAV / 异地备份\n  0  返回\n'
+  ask "请选择备份来源 [1/2/0]："
+  source=$REPLY
+  case "$source" in
+    1)
+      latest=$(latest_local) || latest=
+      ui_local_files
+      if [[ -n "$latest" ]]; then
+        ask "备份完整路径或文件名 [$(basename "$latest")]："
+        file=${REPLY:-$latest}
+      else
+        ask "备份完整路径或文件名（回车取消）："
+        file=$REPLY
+      fi
+      [[ -n "$file" ]] || return 0
+      if [[ "$file" != */* ]]; then file="$BACK/$file"; fi
+      [[ -f "$file" ]] || die "备份文件不存在：$file"
+      ;;
+    2)
+      if [[ ! -s "$REMOTE" ]]; then
+        say "尚未配置异地存储，请先配置 WebDAV"
+        remote_config --restore
+      fi
+      r=$(remote_value)
+      listing=$(rcl lsf --files-only --max-depth 1 "$r") || die "异地备份列表读取失败"
+      listing=$(while IFS= read -r name; do
+        if backup_name "$name"; then printf '%s\n' "$name"; fi
+      done <<< "$listing" | LC_ALL=C sort)
+      [[ -n "$listing" ]] || die "未找到可恢复的异地备份"
+      latest=$(printf '%s\n' "$listing" | tail -n 1)
+      printf '  可用备份：\n%s\n' "$listing"
+      ask "备份文件名 [$latest]："
+      name=${REPLY:-$latest}
+      backup_name "$name" || die "非法备份文件名"
+      grep -Fxq -- "$name" <<< "$listing" || die "备份不在异地列表中"
+      RESTORE_STAGE=$(mktemp -d "$BACK/.restore.XXXXXXXX")
+      file="$RESTORE_STAGE/$name"
+      rcl copyto "$r/$name" "$file"
+      [[ -s "$file" ]] || die "下载的备份为空"
+      ;;
+    0|'') return 0;;
+    *) die "无效选项";;
+  esac
+  if [[ ! -f "$KEY" ]]; then
+    ask "请输入旧服务器解密私钥的完整路径（回车取消）："
+    [[ -n "$REPLY" ]] || return 0
+    keyimport "$REPLY"
+  fi
+  restore "$file" "$KEY"
 }
 freeze(){
   managed
@@ -670,7 +734,7 @@ download(){
   rcl copyto "$r/$1" "$TMP/$1"
   [[ -s "$TMP/$1" ]] || die "下载为空"
   mv "$TMP/$1" "$f"
-  say "已下载 $f；执行 jp verify 或 jp test 验证"
+  say "已下载 $f；一键恢复时会自动验证"
 }
 # Uninstall only this manager's deployment. Keep the executable and remote backups.
 uninstall_app(){
@@ -802,7 +866,7 @@ for c in json.load(sys.stdin):
 }
 status(){
   say "管理器 $VERSION | 数据目录 $ROOT | 备份目录 $BACK"
-  if [[ -e "$FROZEN" ]]; then say "冻结：禁止常规启动"; fi
+  if [[ -e "$FROZEN" ]]; then say "冻结：启动前需确认恢复或升级完整"; fi
   if [[ -f "$ROOT/.env" ]]; then dc ps; say "PG=$(val PG_IMAGE)"; say "Joplin=$(val APP_IMAGE)"; fi
   systemctl list-timers joplin-backup.timer --all --no-pager || true
   df -h "$ROOT" 2>/dev/null || df -h "$STATE"
@@ -819,9 +883,10 @@ jp remote-config / remote-list   配置 rclone 异地存储、列出文件
 jp download NAME                 下载指定异地备份
 jp verify FILE [KEY]             验证归档与校验和
 jp test FILE [KEY]               独立临时 PG 实际导入演练
-jp freeze                        停止应用并生成迁移最终备份
-jp restore FILE [KEY]            新服务器空目录恢复（不启动应用）
-jp activate                      确认旧主隔离后启动冻结实例
+jp freeze                        可选高级命令：停止应用并备份
+jp restore FILE [KEY]            新服务器空目录恢复、自动启动及备份
+jp restore-menu                  交互式一键恢复（本地 / WebDAV）
+jp activate                      兼容旧版冻结实例及故障恢复（高级命令）
 jp update-app / update-db        先备份再升级 Joplin / PG16 小版本
 jp upgrade-layout                旧版容器名、网络名、监听地址及端口迁移（保留数据库与账号）
 jp prune                         校验最新备份后，仅保留一份（本地及已配置异地）
@@ -874,7 +939,7 @@ ui_overview(){
   printf '  Joplin     %s\n' "$(ui_state "$app")"
   printf '  PostgreSQL %s  %s16%s\n' "$(ui_state "$db")" "$UI_DIM" "$UI_RESET"
   if [[ -e "$FROZEN" ]]; then
-    printf '  %s注意：服务处于冻结状态，禁止常规启动%s\n' "$UI_RED" "$UI_RESET"
+    printf '  %s注意：服务处于冻结状态，启动前需检查恢复或升级是否完整%s\n' "$UI_RED" "$UI_RESET"
   fi
   if [[ -f "$ROOT/.env" ]]; then
     printf '  访问地址   %s\n' "$(val APP_BASE_URL)"
@@ -938,20 +1003,16 @@ ui_render(){
   ui_section '服务管理'
   ui_pair 01 安装部署 02 查看详细状态
   ui_pair 03 启动服务 04 停止服务
-  ui_pair 05 查看运行日志
-  ui_section '备份管理'
-  ui_pair 06 立即完整备份 16 设置自动备份
-  ui_pair 07 配置异地备份 17 关闭自动备份
-  ui_pair 08 查看异地备份 18 重试异地上传
-  ui_pair 09 下载异地备份 22 清理旧备份
-  ui_section '迁移与恢复'
-  ui_pair 10 验证备份文件 11 数据库恢复演练
-  ui_pair 12 冻结源端并备份 13 恢复备份
-  ui_pair 14 激活恢复服务 20 导入解密私钥
+  ui_option 05 查看运行日志
+  ui_section '备份与恢复'
+  ui_pair 06 立即备份 07 一键恢复备份
+  ui_pair 08 自动备份管理 09 WebDAV配置
+  ui_pair 10 查看异地备份 11 重试异地上传
+  ui_option 12 解密私钥管理
   ui_section '系统维护'
-  ui_pair 15 '更新 Joplin' 21 '更新 PostgreSQL 16'
-  ui_pair 19 查看初始密码 23 更新部署参数
-  ui_option 24 卸载程序
+  ui_pair 13 '更新 Joplin' 14 '更新 PostgreSQL 16'
+  ui_pair 15 查看初始密码 16 更新部署参数
+  ui_option 17 卸载程序
   printf '\n'
   ui_rule
   ui_option 00 退出管理
@@ -976,41 +1037,47 @@ menu(){
   while true; do
     ui_init
     ui_render
-    printf '  %s请选择操作 [00-24]：%s' "$UI_BOLD$UI_CYAN" "$UI_RESET"
+    printf '  %s请选择操作 [00-17]：%s' "$UI_BOLD$UI_CYAN" "$UI_RESET"
     read -r REPLY || return 0
     cmd= arg= rc=0
     case "$REPLY" in
       01|1) cmd=install;; 02|2) cmd=status;; 03|3) cmd=start;; 04|4) cmd=stop;; 05|5) cmd=logs;;
-      06|6) cmd=backup;; 07|7) cmd=remote-config;; 08|8) cmd=remote-list;; 09|9) cmd=download;;
-      10) cmd=verify;; 11) cmd=test;; 12) cmd=freeze;; 13) cmd=restore;; 14) cmd=activate;;
-      15) cmd=update-app;; 16) cmd=timer;; 17) cmd=timer-off;; 18) cmd=sync;; 19) cmd=admin-password;; 20) cmd=key-import;; 21) cmd=update-db;; 22) cmd=prune;; 23) cmd=upgrade-layout;; 24) cmd=uninstall;;
+      06|6) cmd=backup;; 07|7) cmd=restore-menu;; 08|8) cmd=timer-menu;; 09|9) cmd=remote-config;;
+      10) cmd=remote-list;; 11) cmd=sync;; 12) cmd=key-menu;;
+      13) cmd=update-app;; 14) cmd=update-db;; 15) cmd=admin-password;; 16) cmd=upgrade-layout;; 17) cmd=uninstall;;
       00|0|q|Q) return 0;;
       *) printf '  %s无效选项，请重新输入。%s\n' "$UI_YELLOW" "$UI_RESET"; read -r -p '  按 Enter 返回菜单…' REPLY || return 0; continue;;
     esac
     printf '\n'
     case "$cmd" in
-      verify|test|restore)
-        ui_local_files
-        ask "备份完整路径或上述文件名（直接回车取消）："
-        arg=$REPLY
-        [[ -n "$arg" ]] || continue
-        if [[ "$arg" != */* ]]; then arg="$BACK/$arg"; fi
-        "$SELF" "$cmd" "$arg" || rc=$?;;
-      download)
-        ask "异地备份文件名（直接回车取消）："
-        [[ -n "$REPLY" ]] || continue
-        "$SELF" "$cmd" "$REPLY" || rc=$?;;
-      key-import)
-        ask "解密私钥完整路径（直接回车取消）："
-        [[ -n "$REPLY" ]] || continue
-        "$SELF" "$cmd" "$REPLY" || rc=$?;;
-      timer)
-        printf '  1  每小时备份（推荐）\n  2  每天备份\n  0  返回\n'
-        ask "请选择备份周期 [1/2/0]："
-        case "$REPLY" in 1|hourly|'') arg=hourly;; 2|daily) arg=daily;; *) continue;; esac
-        "$SELF" timer "$arg" || rc=$?;;
-      prune)
-        "$SELF" prune || rc=$?;;
+      timer-menu)
+        printf '  1  每小时备份\n  2  每天备份\n  3  关闭自动备份\n  0  返回\n'
+        ask "请选择 [1/2/3/0]："
+        case "$REPLY" in
+          1) "$SELF" timer hourly || rc=$?;;
+          2) "$SELF" timer daily || rc=$?;;
+          3) "$SELF" timer-off || rc=$?;;
+          *) continue;;
+        esac;;
+      key-menu)
+        printf '  1  查看私钥保存位置\n  2  导入解密私钥\n  0  返回\n'
+        ask "请选择 [1/2/0]："
+        case "$REPLY" in
+          1)
+            if [[ -f "$KEY" ]]; then
+              say "私钥路径：$KEY"
+              say "请通过安全渠道将私钥另存至独立设备，不要与加密备份一起上传"
+            elif [[ -f "$LEGACY_KEY" ]]; then
+              say "旧版私钥路径：$LEGACY_KEY；请独立安全保存"
+            else
+              say "尚无私钥；可选择导入旧服务器私钥"
+            fi;;
+          2)
+            ask "解密私钥完整路径（回车取消）："
+            [[ -n "$REPLY" ]] || continue
+            "$SELF" key-import "$REPLY" || rc=$?;;
+          *) continue;;
+        esac;;
       *) "$SELF" "$cmd" || rc=$?;;
     esac
     printf '\n'
@@ -1029,20 +1096,21 @@ case "$cmd" in
   setup) setup;;
   install) install_app;;
   status) status;;
-  start) managed; [[ ! -e "$FROZEN" ]] || die "冻结状态，请使用 activate"; dc up -d; health;;
+  start) managed; if [[ -e "$FROZEN" ]]; then activate; else dc up -d; health; fi;;
   stop) need; dc stop;;
   logs) need; dc logs --tail=150;;
   admin-password) need; val DEFAULT_ADMIN_PASSWORD;;
   backup) backup;;
   scheduled) if [[ -e "$FROZEN" ]]; then say "冻结期间跳过定时备份"; else backup; fi;;
   sync) sync_remote;;
-  remote-config) remote_config;;
+  remote-config) if ! command -v rclone >/dev/null 2>&1; then apt-get update; apt-get install -y --no-install-recommends rclone; fi; remote_config;;
   remote-list) rcl lsf "$(remote_value)";;
   download) download "$@";;
   verify) [[ $# -ge 1 ]] || die "缺少文件"; unpack "$1" "${2:-$KEY}";;
   test) [[ $# -ge 1 ]] || die "缺少文件"; test_restore "$@";;
   freeze) freeze;;
   restore) restore "$@";;
+  restore-menu) restore_menu;;
   activate) activate;;
   update-app) update_app;;
   update-db) update_db;;
@@ -1051,7 +1119,7 @@ case "$cmd" in
   prune) prune_local "$@";;
   timer) need; timer "${1:-hourly}";;
   timer-off) systemctl disable --now joplin-backup.timer;;
-  key-import) keyimport "$@";;
+  key-import) if ! command -v age-keygen >/dev/null 2>&1; then apt-get update; apt-get install -y --no-install-recommends age; fi; keyimport "$@";;
   help|-h|--help) helptext;;
   *) helptext; die "未知命令";;
 esac
