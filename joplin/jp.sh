@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Joplin Manager v1.0.5 - Debian/Ubuntu, single-node disaster recovery
+# Joplin Manager v1.0.6 - Debian/Ubuntu, single-node disaster recovery
 set -Eeuo pipefail
 umask 077
 ROOT=/opt/joplin
@@ -15,7 +15,7 @@ RC=$STATE/rclone.conf
 FROZEN=$STATE/frozen
 TMP=
 TEST_CONTAINER=
-VERSION=1.0.5
+VERSION=1.0.6
 die(){ echo "[错误] $*" >&2; exit 1; }
 say(){ echo "[提示] $*"; }
 cleanup(){
@@ -300,11 +300,12 @@ remote_value(){
 remote_config(){
   rcl config
   [[ ! -f "$RC" ]] || chmod 600 "$RC"
-  ask "异地目录（如 webdav:joplin-backups，必须为独立备份目录）: "
+  ask "异地目录（如 webdav:joplin-backups，必须为本实例独占目录）: "
   local r=$REPLY
   [[ "$r" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*:.+ && "$r" != *$'\n'* ]] || die "无效远端路径"
   rcl mkdir "$r"
   rcl lsf "$r" >/dev/null
+  confirm "确认此目录仅供当前 Joplin 实例使用；每次验证新备份后自动删除本目录旧 Joplin 备份，仅保留一份"
   printf '%s\n' "${r%/}" >"$REMOTE"
   sync_remote
 }
@@ -318,20 +319,106 @@ upload(){
   printf '%s %s\n' "$localhash" "$r" >"$f.uploaded" || return 1
   say "异地上传及回读验证成功：$name"
 }
-sync_remote(){
-  local f r failed=0 h
-  r=$(remote_value)
-  shopt -s nullglob
-  for f in "$BACK"/joplin-*.tar.gz.age; do
-    if [[ -f "$f.uploaded" ]]; then
-      h=$(sha256sum "$f"); h=${h%% *}
-      [[ $(cat "$f.uploaded") != "$h $r" ]] || continue
-    fi
-    # isolate errors, including die(), so remaining pending backups are attempted
-    if ! ( set -o pipefail; upload "$f" ) ; then failed=1; fi
+# Retention: keep one complete, verified snapshot per dedicated backup location.
+# Never delete unrelated files, keys, database files, or other remote directories.
+backup_name(){ [[ "$1" =~ ^joplin-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.tar\.gz\.age$ ]]; }
+latest_local(){
+  local f name last= newest=
+  [[ -d "$BACK" ]] || return 1
+  while IFS= read -r name; do
+    backup_name "$name" || continue
+    f="$BACK/$name"
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    newest=$f
+  done < <(find "$BACK" -maxdepth 1 -type f -name 'joplin-*.tar.gz.age' -printf '%f\n' | LC_ALL=C sort)
+  [[ -n "$newest" ]] || return 1
+  printf '%s\n' "$newest"
+}
+check_local_retention(){
+  local keep=$1 name f dir
+  name=$(basename "$keep")
+  backup_name "$name" || die "非法备份文件名"
+  [[ -f "$keep" && ! -L "$keep" && "$keep" == "$BACK/$name" ]] || die "当前备份不存在或不在备份目录"
+  local -a dirs=("$BACK")
+  if [[ -f "$STATE/layout-paths-v103" && -d "$LEGACY_BACK" && ! -L "$LEGACY_BACK" ]]; then dirs+=("$LEGACY_BACK"); fi
+  for dir in "${dirs[@]}"; do
+    for f in "$dir"/joplin-*.tar.gz.age; do
+      [[ -f "$f" && ! -L "$f" ]] || continue
+      local old
+      old=$(basename "$f")
+      backup_name "$old" || continue
+      # Detect clock rollback or an attempt to replace a newer snapshot with an older one.
+      [[ "${old:7:16}" > "${name:7:16}" ]] && die "发现时间更新的本地备份：$old；拒绝清理，请检查系统时间或恢复来源"
+    done
   done
-  shopt -u nullglob
-  [[ $failed == 0 ]] || die "有异地上传失败；本地备份保留，下次重试 jp sync"
+  return 0
+}
+prune_local_except(){
+  local keep=$1 dir f name count=0
+  local -a dirs=("$BACK")
+  check_local_retention "$keep"
+  if [[ -f "$STATE/layout-paths-v103" && -d "$LEGACY_BACK" && ! -L "$LEGACY_BACK" ]]; then dirs+=("$LEGACY_BACK"); fi
+  for dir in "${dirs[@]}"; do
+    for f in "$dir"/joplin-*.tar.gz.age; do
+      [[ "$f" != "$keep" && -f "$f" && ! -L "$f" ]] || continue
+      name=$(basename "$f")
+      backup_name "$name" || continue
+      rm -- "$f"
+      rm -f -- "$f.uploaded"
+      count=$((count+1))
+      say "已清理旧本地备份：$f"
+    done
+  done
+  say "本地仅保留最新备份：$(basename "$keep")（已清理 $count 份）"
+}
+remote_retention_list(){
+  local r=$1 current=$2 listing name seen=0
+  listing=$(rcl lsf --files-only --max-depth 1 "$r") || die "读取异地备份列表失败；不清理旧备份"
+  while IFS= read -r name; do
+    backup_name "$name" || continue
+    if [[ "$name" == "$current" ]]; then seen=1; continue; fi
+    if [[ "${name:7:16}" > "${current:7:16}" ]]; then die "异地存在时间更新的备份：$name；拒绝覆盖或清理，请检查时钟、旧服务器和远端目录"; fi
+  done <<< "$listing"
+  # Before upload the current file may not exist. The caller checks after upload.
+  printf '%s\n' "$listing"
+}
+prune_remote_except(){
+  local r=$1 current=$2 listing name seen=0 count=0
+  listing=$(remote_retention_list "$r" "$current") || die "异地保留检查失败；本地旧备份保留"
+  while IFS= read -r name; do
+    [[ "$name" == "$current" ]] && seen=1
+  done <<< "$listing"
+  [[ $seen == 1 ]] || die "异地列表未找到已上传的新备份；不删除旧备份"
+  while IFS= read -r name; do
+    backup_name "$name" || continue
+    [[ "$name" != "$current" ]] || continue
+    rcl deletefile "$r/$name" || die "旧异地备份删除失败：$name；本地旧备份保留，可执行 jp sync 重试"
+    count=$((count+1))
+    say "已清理旧异地备份：$name"
+  done <<< "$listing"
+  listing=$(remote_retention_list "$r" "$current") || die "异地清理后复查失败"
+  seen=0
+  while IFS= read -r name; do
+    backup_name "$name" || continue
+    [[ "$name" == "$current" ]] || die "异地仍存在旧备份：$name；请执行 jp sync 重试"
+    seen=1
+  done <<< "$listing"
+  [[ $seen == 1 ]] || die "异地清理后未发现最新备份；保留本地备份"
+  say "异地仅保留最新备份：$current（已清理 $count 份）"
+}
+sync_remote(){
+  local f r name
+  r=$(remote_value)
+  if [[ $# -gt 0 ]]; then f=$1; else f=$(latest_local) || { say "尚无本地备份，未执行异地清理"; return 0; }; fi
+  check_local_retention "$f"
+  [[ -f "$KEY" ]] || die "缺少原始解密私钥，拒绝清理旧备份"
+  age -d -i "$KEY" "$f" >/dev/null || die "当前备份解密验证失败，旧备份保留"
+  name=$(basename "$f")
+  remote_retention_list "$r" "$name" >/dev/null || die "异地保留检查失败，旧备份保留"
+  # Always re-read and hash the retained snapshot, even if uploaded previously.
+  ( upload "$f" ) || die "新备份上传或回读校验失败，旧备份保留；下次备份或 jp sync 重试"
+  prune_remote_except "$r" "$name"
+  prune_local_except "$f"
 }
 backup(){
   managed
@@ -354,7 +441,12 @@ backup(){
   sync -f "$out"
   rm -rf "$TMP"; TMP=
   say "本地备份成功：$out"
-  if [[ -s "$REMOTE" ]]; then sync_remote; else say "警告：未配置异地备份，服务器失联时本地备份可能无法访问"; fi
+  if [[ -s "$REMOTE" ]]; then
+    sync_remote "$out"
+  else
+    prune_local_except "$out"
+    say "警告：未配置异地备份，服务器失联时本地备份可能无法访问"
+  fi
 }
 unpack(){
   [[ $# == 2 && -f "$1" && -f "$2" ]] || die "需要备份文件和 age 私钥"
@@ -497,25 +589,13 @@ update_db(){
   say "PostgreSQL 16 小版本更新完成"
 }
 prune_local(){
-  local days=${1:-7} r f h rh
-  [[ "$days" =~ ^[1-9][0-9]{0,2}$ ]] || die "保留天数必须为 1-999"
-  r=$(remote_value)
-  local -a files
-  mapfile -t files < <(find "$BACK" -maxdepth 1 -type f -name 'joplin-*.tar.gz.age' -printf '%f\n' | LC_ALL=C sort -r)
-  confirm "清理超过 $days 天且异地文件实时回读哈希一致的本地备份，至少保留最近三份；不删除远端"
-  for f in "${files[@]:3}"; do
-    f="$BACK/$f"
-    [[ -n $(find "$f" -mtime "+$days" -print) && -f "$f.uploaded" ]] || continue
-    h=$(sha256sum "$f"); h=${h%% *}
-    [[ $(cat "$f.uploaded") == "$h $r" ]] || continue
-    if rh=$(rcl cat "$r/$(basename "$f")" | sha256sum); then
-      [[ "$h" == "${rh%% *}" ]] || { say "异地校验失败，保留 $f"; continue; }
-      rm -- "$f" "$f.uploaded"
-      say "已清理 $f"
-    else
-      say "无法回读异地文件，保留 $f"
-    fi
-  done
+  local f
+  f=$(latest_local) || die "没有可保留的本地备份"
+  check_local_retention "$f"
+  [[ -f "$KEY" ]] || die "缺少解密私钥"
+  age -d -i "$KEY" "$f" >/dev/null || die "最新备份无法解密，拒绝清理"
+  confirm "仅保留最新完整备份；若配置异地备份，校验上传后同时清理异地旧备份"
+  if [[ -s "$REMOTE" ]]; then sync_remote "$f"; else prune_local_except "$f"; fi
 }
 upgrade_layout(){
   managed
@@ -587,7 +667,7 @@ jp restore FILE [KEY]            新服务器空目录恢复（不启动应用�
 jp activate                      确认旧主隔离后启动冻结实例
 jp update-app / update-db        先备份再升级 Joplin / PG16 小版本
 jp upgrade-layout                旧版容器名、网络名、监听地址及端口迁移（保留数据库与账号）
-jp prune DAYS                    仅清理已回读验证的旧本地备份（最少保留3份）
+jp prune                         校验最新备份后，仅保留一份（本地及已配置异地）
 jp timer hourly|daily / timer-off  自动备份管理
 jp key-import KEY                导入原始 age 私钥（不覆盖）
 jp setup                         检查 Docker/Compose，补齐备份工具依赖
@@ -704,7 +784,7 @@ ui_render(){
   ui_pair 06 立即完整备份 16 设置自动备份
   ui_pair 07 配置异地备份 17 关闭自动备份
   ui_pair 08 查看异地备份 18 重试异地上传
-  ui_pair 09 下载异地备份 22 清理本地旧备份
+  ui_pair 09 下载异地备份 22 清理旧备份
   ui_section '迁移与恢复'
   ui_pair 10 验证备份文件 11 数据库恢复演练
   ui_pair 12 冻结源端并备份 13 恢复备份
@@ -770,8 +850,7 @@ menu(){
         case "$REPLY" in 1|hourly|'') arg=hourly;; 2|daily) arg=daily;; *) continue;; esac
         "$SELF" timer "$arg" || rc=$?;;
       prune)
-        ask "本地备份保留天数 [7]："
-        "$SELF" prune "${REPLY:-7}" || rc=$?;;
+        "$SELF" prune || rc=$?;;
       *) "$SELF" "$cmd" || rc=$?;;
     esac
     printf '\n'
