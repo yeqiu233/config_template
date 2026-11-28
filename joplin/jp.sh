@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Joplin Manager v1.0.3 - Debian/Ubuntu, single-node disaster recovery
+# Joplin Manager v1.0.4 - Debian/Ubuntu, single-node disaster recovery
 set -Eeuo pipefail
 umask 077
 ROOT=/opt/joplin
@@ -15,7 +15,7 @@ RC=$STATE/rclone.conf
 FROZEN=$STATE/frozen
 TMP=
 TEST_CONTAINER=
-VERSION=1.0.3
+VERSION=1.0.4
 die(){ echo "[错误] $*" >&2; exit 1; }
 say(){ echo "[提示] $*"; }
 cleanup(){
@@ -49,6 +49,7 @@ fresh_target(){
 }
 fresh_containers(){
   local ids n
+  if docker network inspect joplin-network >/dev/null 2>&1; then die "网络名称已占用：joplin-network；请确认旧环境，不自动删除网络"; fi
   ids=$(docker ps -aq --filter label=com.docker.compose.project=joplin-managed)
   [[ -z "$ids" ]] || die "存在旧 Joplin Compose 容器；拒绝复用"
   for n in joplin-server PostgreSQL16; do
@@ -164,6 +165,10 @@ services:
       DEFAULT_ADMIN_PASSWORD: ${DEFAULT_ADMIN_PASSWORD}
       TRANSCRIBE_ENABLED: "0"
       TZ: Asia/Shanghai
+networks:
+  default:
+    name: joplin-network
+    driver: bridge
 YAML
 }
 validate_env(){
@@ -186,8 +191,9 @@ u=urllib.parse.urlsplit(data["APP_BASE_URL"])
 if not u.hostname or (u.port is not None and not 1<=u.port<=65535): raise SystemExit("Invalid URL")
 PY
 }
-compose_legacy(){ compose_text | sed '/^    container_name: PostgreSQL16$/d; /^    container_name: joplin-server$/d'; }
-known_compose(){ cmp -s "$1" <(compose_text) || cmp -s "$1" <(compose_legacy); }
+compose_v103(){ compose_text | sed '/^networks:$/,$d'; }
+compose_legacy(){ compose_v103 | sed '/^    container_name: PostgreSQL16$/d; /^    container_name: joplin-server$/d'; }
+known_compose(){ cmp -s "$1" <(compose_text) || cmp -s "$1" <(compose_v103) || cmp -s "$1" <(compose_legacy); }
 managed(){
   need
   validate_env "$ROOT/.env"
@@ -515,6 +521,9 @@ upgrade_layout(){
   managed
   [[ ! -e "$FROZEN" ]] || die "冻结状态不可更新部署参数"
   local n id project port
+  if id=$(docker network inspect --format '{{index .Labels "com.docker.compose.project"}}' joplin-network 2>/dev/null); then
+    [[ "$id" == joplin-managed ]] || die "网络名称被其他项目占用：joplin-network"
+  fi
   for n in joplin-server PostgreSQL16; do
     if id=$(docker container inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$n" 2>/dev/null); then
       [[ "$id" == joplin-managed ]] || die "容器名称被其他项目占用：$n"
@@ -522,7 +531,7 @@ upgrade_layout(){
   done
   ask "宿主端口 [30001]: "; port=${REPLY:-30001}
   [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || die "无效端口"
-  confirm "将监听改为 0.0.0.0:$port 并使用固定容器名。请确认防火墙、NPM 上游端口及短暂停机；现有账号密码不变"
+  confirm "将监听改为 0.0.0.0:$port 并使用固定容器名及 joplin-network 网络。请确认防火墙、NPM 上游端口及短暂停机；现有账号密码不变"
   dc up -d db
   waitdb
   touch "$FROZEN"
@@ -540,7 +549,7 @@ upgrade_layout(){
   waitdb
   if ! dc up -d app || ! ( health ); then dc stop app || true; die "更新失败，保持冻结；原数据库与备份保留"; fi
   rm -f "$STATE/update-in-progress" "$FROZEN"
-  say "部署参数更新完成：joplin-server / PostgreSQL16 / 0.0.0.0:$port；请更新 NPM 上游端口"
+  say "部署参数更新完成：joplin-server / PostgreSQL16 / joplin-network / 0.0.0.0:$port；请更新 NPM 上游端口"
 }
 download(){
   [[ $# == 1 && "$1" =~ ^joplin-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.tar\.gz\.age$ ]] || die "用法 jp download 备份文件名"
@@ -577,7 +586,7 @@ jp freeze                        停止应用并生成迁移最终备份
 jp restore FILE [KEY]            新服务器空目录恢复（不启动应用）
 jp activate                      确认旧主隔离后启动冻结实例
 jp update-app / update-db        先备份再升级 Joplin / PG16 小版本
-jp upgrade-layout                旧版容器名、监听地址及端口迁移（保留数据库与账号）
+jp upgrade-layout                旧版容器名、网络名、监听地址及端口迁移（保留数据库与账号）
 jp prune DAYS                    仅清理已回读验证的旧本地备份（最少保留3份）
 jp timer hourly|daily / timer-off  自动备份管理
 jp key-import KEY                导入原始 age 私钥（不覆盖）
