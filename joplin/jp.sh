@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Joplin Manager v1.0.0 - Debian/Ubuntu, single-node disaster recovery
+# Joplin Manager v1.0.1 - Debian/Ubuntu, single-node disaster recovery
 set -Eeuo pipefail
 umask 077
 ROOT=/opt/joplin
@@ -12,7 +12,7 @@ RC=$STATE/rclone.conf
 FROZEN=$STATE/frozen
 TMP=
 TEST_CONTAINER=
-VERSION=1.0.0
+VERSION=1.0.1
 die(){ echo "[错误] $*" >&2; exit 1; }
 say(){ echo "[提示] $*"; }
 cleanup(){
@@ -33,20 +33,21 @@ temp(){ TMP=$(mktemp -d "$BACK/.work.XXXXXXXX"); }
 setup(){
   . /etc/os-release
   [[ "$ID" == debian || "$ID" == ubuntu ]] || die "仅支持 Debian/Ubuntu"
-  apt-get update
-  apt-get install -y ca-certificates curl openssl age rclone python3 util-linux
-  if ! command -v docker >/dev/null; then
-    install -m 0755 -d /etc/apt/keyrings
-    curl -fsSL --retry 3 "https://download.docker.com/linux/$ID/gpg" -o /etc/apt/keyrings/docker.asc
-    chmod a+r /etc/apt/keyrings/docker.asc
-    printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n' "$(dpkg --print-architecture)" "$ID" "${UBUNTU_CODENAME:-$VERSION_CODENAME}" >/etc/apt/sources.list.d/joplin-docker.list
+  command -v docker >/dev/null 2>&1 || die "未安装 Docker，请自行安装后重试"
+  docker compose version >/dev/null 2>&1 || die "未安装 Docker Compose V2，请自行安装后重试"
+  docker info >/dev/null 2>&1 || die "Docker 服务不可用，请自行启动并检查权限或连接"
+  say "Docker 和 Compose V2 检查通过，不安装、不升级、不重启 Docker"
+  local -a missing=()
+  local pkg
+  for pkg in ca-certificates curl openssl age rclone python3 util-linux; do
+    if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -qx 'install ok installed'; then
+      missing+=("$pkg")
+    fi
+  done
+  if (( ${#missing[@]} > 0 )); then
     apt-get update
-    apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-  elif ! docker compose version >/dev/null 2>&1; then
-    die "检测到已有 Docker，但缺少 Compose V2；请按现有 Docker 来源安装 Compose V2，不自动替换旧 Docker"
+    apt-get install -y --no-install-recommends "${missing[@]}"
   fi
-  systemctl enable --now docker
-  docker info >/dev/null
   docker compose version
 }
 keygen(){
@@ -465,7 +466,7 @@ status(){
 }
 helptext(){
 cat <<'HELP'
-jp install                      安装 Docker、PG16、Joplin
+jp install                      检查 Docker 环境、安装 PG16 与 Joplin
 jp status / start / stop / logs   状态、启动、停止、日志
 jp admin-password                显示首次管理员密码（修改后不再有效）
 jp backup / sync                 本地加密备份、重试异地上传
@@ -480,7 +481,7 @@ jp update-app / update-db        先备份再升级 Joplin / PG16 小版本
 jp prune DAYS                    仅清理已回读验证的旧本地备份（最少保留3份）
 jp timer hourly|daily / timer-off  自动备份管理
 jp key-import KEY                导入原始 age 私钥（不覆盖）
-jp setup                         仅安装依赖与 Docker
+jp setup                         检查 Docker/Compose，补齐备份工具依赖
 jp help                          显示命令
 HELP
 }
