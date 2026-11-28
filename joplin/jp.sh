@@ -323,7 +323,7 @@ upload(){
 # Never delete unrelated files, keys, database files, or other remote directories.
 backup_name(){ [[ "$1" =~ ^joplin-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.tar\.gz\.age$ ]]; }
 latest_local(){
-  local f name last= newest=
+  local f name newest=
   [[ -d "$BACK" ]] || return 1
   while IFS= read -r name; do
     backup_name "$name" || continue
@@ -372,11 +372,11 @@ prune_local_except(){
   say "本地仅保留最新备份：$(basename "$keep")（已清理 $count 份）"
 }
 remote_retention_list(){
-  local r=$1 current=$2 listing name seen=0
+  local r=$1 current=$2 listing name
   listing=$(rcl lsf --files-only --max-depth 1 "$r") || die "读取异地备份列表失败；不清理旧备份"
   while IFS= read -r name; do
     backup_name "$name" || continue
-    if [[ "$name" == "$current" ]]; then seen=1; continue; fi
+    [[ "$name" != "$current" ]] || continue
     if [[ "${name:7:16}" > "${current:7:16}" ]]; then die "异地存在时间更新的备份：$name；拒绝覆盖或清理，请检查时钟、旧服务器和远端目录"; fi
   done <<< "$listing"
   # Before upload the current file may not exist. The caller checks after upload.
@@ -412,7 +412,12 @@ sync_remote(){
   if [[ $# -gt 0 ]]; then f=$1; else f=$(latest_local) || { say "尚无本地备份，未执行异地清理"; return 0; }; fi
   check_local_retention "$f"
   [[ -f "$KEY" ]] || die "缺少原始解密私钥，拒绝清理旧备份"
-  age -d -i "$KEY" "$f" >/dev/null || die "当前备份解密验证失败，旧备份保留"
+  if [[ $# -eq 0 ]]; then
+    unpack "$f" "$KEY"
+    rm -rf -- "$TMP"; TMP=
+  else
+    age -d -i "$KEY" "$f" >/dev/null || die "当前备份解密验证失败，旧备份保留"
+  fi
   name=$(basename "$f")
   remote_retention_list "$r" "$name" >/dev/null || die "异地保留检查失败，旧备份保留"
   # Always re-read and hash the retained snapshot, even if uploaded previously.
@@ -593,7 +598,8 @@ prune_local(){
   f=$(latest_local) || die "没有可保留的本地备份"
   check_local_retention "$f"
   [[ -f "$KEY" ]] || die "缺少解密私钥"
-  age -d -i "$KEY" "$f" >/dev/null || die "最新备份无法解密，拒绝清理"
+  unpack "$f" "$KEY"
+  rm -rf -- "$TMP"; TMP=
   confirm "仅保留最新完整备份；若配置异地备份，校验上传后同时清理异地旧备份"
   if [[ -s "$REMOTE" ]]; then sync_remote "$f"; else prune_local_except "$f"; fi
 }
@@ -738,6 +744,7 @@ ui_overview(){
   if [[ -s "$REMOTE" ]]; then remote_state="${UI_GREEN}已配置$UI_RESET"; else remote_state="${UI_YELLOW}未配置$UI_RESET"; fi
   if [[ -f "$KEY" || -f "$LEGACY_KEY" ]]; then key_state="${UI_GREEN}已存在$UI_RESET"; else key_state="${UI_YELLOW}未找到$UI_RESET"; fi
   printf '  自动备份   %s\n' "$timer_state"
+  printf '  备份保留   最新一份（验证成功后清理）\n'
   printf '  异地备份   %s    解密私钥  %s\n' "$remote_state" "$key_state"
   shopt -s nullglob
   files=("$BACK"/joplin-*.tar.gz.age)
