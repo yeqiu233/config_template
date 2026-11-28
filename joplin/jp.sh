@@ -321,7 +321,7 @@ remote_value(){
   printf '%s' "${r%/}"
 }
 remote_config(){
-  local action=1 r='' url user pass repeat vendor folder
+  local action=1 url user pass repeat vendor folder
   if [[ "${1:-}" != --restore && -s "$REMOTE" ]]; then
     printf '\n  WebDAV 异地备份配置\n'
     printf '  当前备份位置：%s\n' "$(remote_value)"
@@ -366,18 +366,19 @@ remote_config(){
   ask '请输入备份目录 [joplin-backups]（相对于 WebDAV 地址）：'
   folder=${REPLY:-joplin-backups}
   folder=${folder#/}; folder=${folder%/}
-  [[ -n "$folder" && "$folder" != *[[:cntrl:]]* && "$folder" != *:* && "/$folder/" != */../* && "/$folder/" != */./* ]] || die "备份目录无效；不能使用根目录或上级目录"
+  [[ -n "$folder" && "$folder" != *[[:cntrl:]]* && "$folder" != *:* && "$folder" != /* && "$folder" != */ && "$folder" != *//* && "/$folder/" != */../* && "/$folder/" != */./* ]] || die "备份目录无效；不能使用根目录或上级目录"
   say "备份目录：$folder"
   confirm "确认该目录由当前 Joplin 实例独占；新备份验证成功后仅保留最近一份"
   # Stage config in a private directory. Existing configuration remains intact
   # until connectivity checks pass. A fresh remote name preserves old mappings.
   (
     local stage remote_name obscured target
-    stage=$(mktemp -d "$STATE/.webdav.XXXXXXXX")
+    stage=$(mktemp -d "$STATE/.webdav.XXXXXXXX") || die "无法创建临时配置目录"
     trap 'rm -rf -- "$stage"' EXIT
-    if [[ -f "$RC" ]]; then cp -- "$RC" "$stage/rclone.conf"; else : >"$stage/rclone.conf"; fi
-    chmod 600 "$stage/rclone.conf"
-    remote_name="joplin-webdav-$(openssl rand -hex 6)"
+    if [[ -f "$RC" ]]; then cp -- "$RC" "$stage/rclone.conf" || die "无法复制原配置"; else : >"$stage/rclone.conf" || die "无法创建临时配置"; fi
+    chmod 600 "$stage/rclone.conf" || die "无法设置配置文件权限"
+    remote_name=$(openssl rand -hex 6) || die "无法生成配置编号"
+    remote_name="joplin-webdav-$remote_name"
     target="$remote_name:$folder"
     obscured=$(printf '%s' "$pass" | rclone obscure - 2>/dev/null) || die "密码保护处理失败，原配置未修改"
     unset pass
@@ -391,10 +392,10 @@ remote_config(){
       rclone --config "$stage/rclone.conf" --ask-password=false mkdir "$target" >/dev/null 2>&1 || die "无法访问或创建备份目录，请检查地址、账号密码及写入权限；原配置未修改"
     fi
     rclone --config "$stage/rclone.conf" --ask-password=false lsf "$target" >/dev/null 2>&1 || die "无法读取备份目录，请检查地址、账号密码及目录权限；原配置未修改"
-    printf '%s\n' "$target" >"$stage/remote"
-    chmod 600 "$stage/rclone.conf" "$stage/remote"
-    mv -f -- "$stage/rclone.conf" "$RC"
-    mv -f -- "$stage/remote" "$REMOTE"
+    printf '%s\n' "$target" >"$stage/remote" || die "无法保存备份位置"
+    chmod 600 "$stage/rclone.conf" "$stage/remote" || die "无法保护配置文件权限"
+    mv -f -- "$stage/rclone.conf" "$RC" || die "无法更新配置文件"
+    mv -f -- "$stage/remote" "$REMOTE" || die "无法切换备份位置；原备份位置仍保留"
     say "WebDAV 配置保存成功，目录读取测试通过"
   ) || die "WebDAV 配置未完成"
   unset pass
