@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Joplin Manager v1.0.11 - Debian/Ubuntu, single-node disaster recovery
+# Joplin Manager v1.0.12 - Debian/Ubuntu, single-node disaster recovery
 set -Eeuo pipefail
 umask 077
 ROOT=/opt/joplin
@@ -16,7 +16,7 @@ FROZEN=$STATE/frozen
 TMP=
 TEST_CONTAINER=
 RESTORE_STAGE=
-VERSION=1.0.11
+VERSION=1.0.12
 die(){ echo "[错误] $*" >&2; exit 1; }
 say(){ echo "[提示] $*"; }
 cleanup(){
@@ -30,7 +30,11 @@ trap 'echo "[错误] 操作失败（行 $LINENO），请检查日志；不会自
 mkdir -p "$STATE"
 chmod 700 "$STATE"
 ask(){ read -r -p "$1" REPLY; }
-confirm(){ ask "$1（输入 确认 继续）: "; [[ "$REPLY" == 确认 || "$REPLY" == YES ]] || die "已取消"; }
+confirm(){
+  printf '\n  %s\n  1  确认继续\n  0  取消操作（默认）\n' "$1"
+  ask "请选择 [1/0]："
+  [[ "$REPLY" == 1 || "$REPLY" == YES || "$REPLY" == 确认 ]] || die "已取消"
+}
 dc(){ env -u APP_IMAGE -u PG_IMAGE -u APP_BASE_URL -u BIND_IP -u HOST_PORT -u POSTGRES_PASSWORD -u DEFAULT_ADMIN_PASSWORD docker compose --project-name joplin-managed --project-directory "$ROOT" --env-file "$ROOT/.env" -f "$ROOT/compose.yaml" "$@"; }
 val(){ sed -n "s/^$1=//p" "$ROOT/.env"; }
 need(){ [[ -f "$ROOT/.env" && -f "$ROOT/compose.yaml" ]] || die "尚未安装或恢复"; }
@@ -880,8 +884,9 @@ for c in json.load(sys.stdin):
     2)
       say "完全清理将永久删除本地所有笔记数据库、备份、解密私钥、WebDAV 凭据及旧版备份。"
       say "WebDAV 加密备份如果没有独立保存的私钥，将无法恢复。"
-      ask "确认已独立保存可恢复的备份和私钥，或明确不再需要数据。输入 彻底删除 确认："
-      [[ "$REPLY" == '彻底删除' || "$REPLY" == 'DELETE JOPLIN' ]] || die "已取消";;
+      printf '\n  请确认已独立保存可恢复的备份和私钥，或明确不再需要数据。\n  999  确认彻底删除（不可恢复）\n  0    取消操作（默认）\n'
+      ask "请选择 [999/0]："
+      [[ "$REPLY" == 999 || "$REPLY" == '彻底删除' || "$REPLY" == 'DELETE JOPLIN' ]] || die "已取消";;
     *) say "已取消"; return 0;;
   esac
   if [[ "$mode" == 1 ]]; then
