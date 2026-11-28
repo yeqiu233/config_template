@@ -1,4 +1,4 @@
-# Joplin Server 管理工具 v1.0.7
+# Joplin Server 管理工具 v1.0.8
 
 面向 Debian / Ubuntu 的个人自托管与灾难恢复方案。独立于 IP Sync、sing-box 和其他项目。
 仅管理本工具全新安装或恢复的实例；不接管已有的自定义 Joplin/PostgreSQL 实例。
@@ -17,7 +17,7 @@ jp install
 
 **前置要求：请自行安装 Docker Engine 和 Docker Compose V2，并确保 Docker 服务已经运行。** 脚本只检查 Docker、Compose V2 和 Docker 服务可用性；缺失或不可用时直接提示退出，不安装、升级、启动、重启 Docker，不修改 Docker 软件源或服务配置。仅按需安装 ca-certificates、curl、openssl、age、rclone、python3、util-linux 等管理与备份依赖。新服务器迁移恢复同样适用。首次部署将拉取官方 joplin/server（可指定版本标签）和 postgres:16，并锁定实际镜像 digest，禁止未经管理的跨主版本升级。需支持 Docker、systemd、APT，镜像须支持服务器的 CPU 架构。
 
-输入外部地址（例如 https://joplin.example.com）、监听 IPv4 和宿主机端口。默认绑定 0.0.0.0:30001（全 IPv4 网卡，安装与恢复均适配 NPM）。可按需填写 NPM 可达的宿主机内网 IP。使用全网卡监听时需确认已在防火墙限制直连（Docker 端口发布可能绕过普通 UFW 规则，需核查实际 Docker 防火墙规则）。禁止将数据库端口暴露到公网。
+输入访问域名（例如 joplin.example.com），自动补全 https://，支持 joplin.example.com:4443；如确实使用 HTTP，可显式输入 http://joplin.example.com。随后输入监听 IPv4 和宿主机端口。默认绑定 0.0.0.0:30001（全 IPv4 网卡，安装与恢复均适配 NPM）。可按需填写 NPM 可达的宿主机内网 IP。使用全网卡监听时需确认已在防火墙限制直连（Docker 端口发布可能绕过普通 UFW 规则，需核查实际 Docker 防火墙规则）。禁止将数据库端口暴露到公网。
 
 NPM 代理：外部域名、HTTP 上游、Joplin 宿主机内网 IP、配置的宿主端口。SSL 选择证书并启用 Force SSL。Advanced 可按需配置 client_max_body_size 200m; proxy_read_timeout 300s; proxy_send_timeout 300s;。APP_BASE_URL 必须与客户端地址完全一致（含非标准端口）。工具只支持域名或 IPv4 根路径，不支持 URL 子路径和 IPv6。
 
@@ -78,7 +78,7 @@ jp test /opt/joplin/backup/joplin-实际文件名.tar.gz.age
 jp restore /opt/joplin/backup/joplin-实际文件名.tar.gz.age
 ```
 
-恢复默认采用备份内的 Joplin/PG 镜像 digest，允许调整域名、绑定 IP、宿主端口；迁移时默认 0.0.0.0:30001，保留数据库中的所有现有账号和密码。只允许 /opt/joplin 不存在或仅含 key、backup 目录、没有已有 Compose 容器且没有冻结标记的目标，绝不覆盖现有实例。恢复前验证 age 认证、归档结构及校验和，pg_restore 使用单事务及遇错停止。恢复后先保持 Joplin 停止。确认旧主不可能重新对外写入，且客户端已有独立备份，再执行：
+恢复默认采用备份内的 Joplin/PG 镜像 digest，允许调整域名、绑定 IP、宿主端口；恢复时直接输入新域名即可自动补全 HTTPS，回车则保留原完整地址；迁移时默认 0.0.0.0:30001，保留数据库中的所有现有账号和密码。只允许 /opt/joplin 不存在或仅含 key、backup 目录、没有已有 Compose 容器且没有冻结标记的目标，绝不覆盖现有实例。恢复前验证 age 认证、归档结构及校验和，pg_restore 使用单事务及遇错停止。恢复后先保持 Joplin 停止。确认旧主不可能重新对外写入，且客户端已有独立备份，再执行：
 
 ```bash
 jp activate
