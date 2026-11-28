@@ -651,8 +651,8 @@ download(){
 }
 # Uninstall only this manager's deployment. Keep the executable and remote backups.
 uninstall_app(){
-  local mode answer n id svc dir ids nets net project owner count image f
-  local -a owned=() networks=() images=()
+  local mode n id svc dir ids net owner count
+  local -a owned=() networks=()
   [[ "$ROOT" == /opt/joplin && "$STATE" == /etc/joplin-manager && "$LEGACY_BACK" == /var/backups/joplin ]] || die "非标准路径，拒绝卸载"
   for dir in "$ROOT" "$STATE" "$LEGACY_BACK" "$BACK" "$KEYDIR"; do
     [[ ! -L "$dir" && ( ! -e "$dir" || -d "$dir" ) ]] || die "目录异常，拒绝卸载：$dir"
@@ -671,8 +671,6 @@ uninstall_app(){
     dir=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$id")
     [[ "$dir" == "$ROOT" && ( "$svc" == app || "$svc" == db ) ]] || die "存在非本工具容器：$id；拒绝卸载"
     owned+=("$id")
-    image=$(docker inspect --format '{{.Config.Image}}' "$id")
-    case "$image" in joplin/server@sha256:*|docker.io/joplin/server@sha256:*|postgres@sha256:*|docker.io/library/postgres@sha256:*) images+=("$image");; esac
   done <<< "$ids"
   # Refuse name collisions even if no matching project container was found.
   for n in joplin-server PostgreSQL16; do
@@ -729,6 +727,13 @@ for c in json.load(sys.stdin):
       [[ "$REPLY" == 'DELETE JOPLIN' ]] || die "已取消";;
     *) say "已取消"; return 0;;
   esac
+  if [[ "$mode" == 1 ]]; then
+    copy_legacy
+    if [[ -f "$LEGACY_KEY" && ! -f "$KEY" ]]; then
+      prepare_dirs
+      install -m 600 "$LEGACY_KEY" "$KEY"
+    fi
+  fi
   # Freeze first; operation.lock remains held throughout. Stop scheduled starts.
   touch "$FROZEN"
   if [[ -e /etc/systemd/system/joplin-backup.timer ]] || systemctl is-active --quiet joplin-backup.timer; then
@@ -759,10 +764,6 @@ for c in json.load(sys.stdin):
     if [[ -d "$ROOT" ]]; then
       find "$ROOT" -mindepth 1 -maxdepth 1 ! -name backup ! -name key -exec rm -rf --one-file-system -- {} +
     fi
-    if [[ -f "$LEGACY_KEY" && ! -f "$KEY" ]]; then
-      prepare_dirs
-      install -m 600 "$LEGACY_KEY" "$KEY"
-    fi
     # Keep the legacy key if it differs; do not destroy access to old backup files.
     find "$STATE" -mindepth 1 -maxdepth 1 ! -name operation.lock ! -name identity.txt -exec rm -rf --one-file-system -- {} +
     say "已保留本地备份及解密私钥；恢复时重新配置 WebDAV。"
@@ -774,7 +775,7 @@ for c in json.load(sys.stdin):
   fi
   # Images are cache, not data. Never force-remove or prune shared images.
   say "卸载完成；Docker 镜像缓存、Docker/Compose 和其他项目未修改。"
-  say "管理脚本 $SELF 保留。执行 jp install 重新安装，或 jp restore 恢复。"
+  say "管理脚本 $SELF 保留；状态目录仅保留操作锁（及所选保留的旧私钥）。执行 jp install 重新安装，或 jp restore 恢复。"
 }
 status(){
   say "管理器 $VERSION | 数据目录 $ROOT | 备份目录 $BACK"
