@@ -59,6 +59,7 @@ copy_legacy(){
   # Only migrate an existing managed deployment. Never generate a replacement key.
   [[ -f "$ROOT/.env" && -f "$ROOT/compose.yaml" ]] || return 0
   [[ ! -f "$STATE/layout-paths-v103" ]] || return 0
+  cmp -s "$ROOT/compose.yaml" <(compose_legacy) || return 0
   prepare_dirs
   local f target tmp
   if [[ -f "$LEGACY_KEY" ]]; then
@@ -245,6 +246,9 @@ install_app(){
   fresh_target
   setup
   fresh_containers
+  if [[ -d "$BACK" && -n $(find "$BACK" -maxdepth 1 -name 'joplin-*.tar.gz.age' -print -quit) ]]; then
+    die "发现已有备份；请使用 jp restore 恢复，避免误初始化"
+  fi
   keygen
   local base ip port tag app pg
   ask "外部访问地址（如 https://joplin.example.com，不含末尾 /）: "; base=$REPLY
