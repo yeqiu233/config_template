@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Joplin Manager v1.0.6 - Debian/Ubuntu, single-node disaster recovery
+# Joplin Manager v1.0.7 - Debian/Ubuntu, single-node disaster recovery
 set -Eeuo pipefail
 umask 077
 ROOT=/opt/joplin
@@ -15,7 +15,7 @@ RC=$STATE/rclone.conf
 FROZEN=$STATE/frozen
 TMP=
 TEST_CONTAINER=
-VERSION=1.0.6
+VERSION=1.0.7
 die(){ echo "[错误] $*" >&2; exit 1; }
 say(){ echo "[提示] $*"; }
 cleanup(){
@@ -649,6 +649,133 @@ download(){
   mv "$TMP/$1" "$f"
   say "已下载 $f；执行 jp verify 或 jp test 验证"
 }
+# Uninstall only this manager's deployment. Keep the executable and remote backups.
+uninstall_app(){
+  local mode answer n id svc dir ids nets net project owner count image f
+  local -a owned=() networks=() images=()
+  [[ "$ROOT" == /opt/joplin && "$STATE" == /etc/joplin-manager && "$LEGACY_BACK" == /var/backups/joplin ]] || die "非标准路径，拒绝卸载"
+  for dir in "$ROOT" "$STATE" "$LEGACY_BACK" "$BACK" "$KEYDIR"; do
+    [[ ! -L "$dir" && ( ! -e "$dir" || -d "$dir" ) ]] || die "目录异常，拒绝卸载：$dir"
+  done
+  command -v docker >/dev/null 2>&1 || die "Docker 不可用，无法确认容器状态"
+  docker info >/dev/null 2>&1 || die "Docker 服务不可用，拒绝删除数据"
+  if [[ -e "$ROOT/compose.yaml" ]]; then
+    known_compose "$ROOT/compose.yaml" || die "检测到自定义 Compose，拒绝自动卸载"
+  elif [[ -d "$ROOT" ]]; then
+    [[ -z $(find "$ROOT" -mindepth 1 -maxdepth 1 ! -name key ! -name backup -print -quit) ]] || die "缺少可识别的 Compose 且存在部署数据；请先手工核实，拒绝删除"
+  fi
+  ids=$(docker ps -aq --filter label=com.docker.compose.project=joplin-managed)
+  while IFS= read -r id; do
+    [[ -n "$id" ]] || continue
+    svc=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$id")
+    dir=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$id")
+    [[ "$dir" == "$ROOT" && ( "$svc" == app || "$svc" == db ) ]] || die "存在非本工具容器：$id；拒绝卸载"
+    owned+=("$id")
+    image=$(docker inspect --format '{{.Config.Image}}' "$id")
+    case "$image" in joplin/server@sha256:*|docker.io/joplin/server@sha256:*|postgres@sha256:*|docker.io/library/postgres@sha256:*) images+=("$image");; esac
+  done <<< "$ids"
+  # Refuse name collisions even if no matching project container was found.
+  for n in joplin-server PostgreSQL16; do
+    if id=$(docker container inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$n" 2>/dev/null); then
+      [[ "$id" == joplin-managed ]] || die "同名容器属于其他项目：$n"
+    fi
+  done
+  for net in joplin-network joplin-managed_default; do
+    if owner=$(docker network inspect --format '{{index .Labels "com.docker.compose.project"}}' "$net" 2>/dev/null); then
+      [[ "$owner" == joplin-managed ]] || die "网络属于其他项目：$net"
+      networks+=("$net")
+    fi
+  done
+  # Reject mount points inside deletion roots, including bind mounts on the root itself.
+  python3 - "$ROOT" "$STATE" "$LEGACY_BACK" <<'PY'
+import os, re, sys
+roots=[os.path.realpath(x) for x in sys.argv[1:]]
+with open("/proc/self/mountinfo") as f:
+    for line in f:
+        target=re.sub(r"\\([0-7]{3})",lambda m:chr(int(m.group(1),8)),line.split()[4])
+        if any(target==r or target.startswith(r+"/") for r in roots):
+            raise SystemExit("检测到独立挂载点，拒绝自动卸载："+target)
+PY
+  # Do not delete host data mounted by any other Docker container.
+  ids=$(docker ps -aq)
+  if [[ -n "$ids" ]]; then
+    local -a all=()
+    mapfile -t all <<< "$ids"
+    docker inspect "${all[@]}" | python3 -c '
+import json, os, sys
+roots=[os.path.realpath(p) for p in sys.argv[1:]]
+for c in json.load(sys.stdin):
+    labels=c.get("Config",{}).get("Labels") or {}
+    if labels.get("com.docker.compose.project")=="joplin-managed" and labels.get("com.docker.compose.project.working_dir")==roots[0] and labels.get("com.docker.compose.service") in ("db","app"):
+        continue
+    for m in c.get("Mounts",[]):
+        if m.get("Type")!="bind" or not m.get("Source"): continue
+        src=os.path.realpath(m["Source"])
+        if any(src==r or src.startswith(r+"/") or r.startswith(src.rstrip("/")+"/") for r in roots):
+            raise SystemExit("其他容器正在使用相关宿主机路径："+c.get("Name","?")+" "+src)
+' "$ROOT" "$STATE" "$LEGACY_BACK"
+  fi
+  printf '\n%s\n' '========== Joplin 卸载 =========='
+  printf '%s\n' '将删除：Joplin 与 PostgreSQL 容器、数据库数据、部署配置、定时备份任务和专用网络。'
+  printf '%s\n' '保留：/usr/local/bin/jp、Docker / Compose、其他容器、WebDAV 远端备份及 NPM 配置。'
+  printf '%s\n' '  1  卸载服务，保留本地备份、解密私钥（推荐）' '  2  完全清理本地数据、备份、私钥和管理配置' '  0  取消'
+  ask "请选择 [1/2/0]："; mode=$REPLY
+  case "$mode" in
+    1) confirm "数据库和服务将被永久删除；确认已有可恢复备份，或无需这些数据";;
+    2)
+      say "完全清理将永久删除本地所有笔记数据库、备份、解密私钥、WebDAV 凭据及旧版备份。"
+      say "WebDAV 加密备份如果没有独立保存的私钥，将无法恢复。"
+      ask "确认已独立保存可恢复的备份和私钥，或明确不再需要数据。输入 DELETE JOPLIN 确认："
+      [[ "$REPLY" == 'DELETE JOPLIN' ]] || die "已取消";;
+    *) say "已取消"; return 0;;
+  esac
+  # Freeze first; operation.lock remains held throughout. Stop scheduled starts.
+  touch "$FROZEN"
+  if [[ -e /etc/systemd/system/joplin-backup.timer ]] || systemctl is-active --quiet joplin-backup.timer; then
+    systemctl disable --now joplin-backup.timer
+  fi
+  # A backup unit may be waiting on our lock; stop it before removing files.
+  if [[ -e /etc/systemd/system/joplin-backup.service ]] || systemctl is-active --quiet joplin-backup.service; then
+    systemctl stop joplin-backup.service
+  fi
+  # Stop application before database, and remove only validated project containers.
+  for svc in app db; do
+    for id in "${owned[@]}"; do
+      [[ $(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$id") == "$svc" ]] || continue
+      docker stop -t 60 "$id" >/dev/null
+    done
+  done
+  for id in "${owned[@]}"; do docker rm -v "$id" >/dev/null; done
+  [[ -z $(docker ps -aq --filter label=com.docker.compose.project=joplin-managed) ]] || die "仍存在 Joplin 容器；保留数据"
+  for net in "${networks[@]}"; do
+    count=$(docker network inspect --format '{{len .Containers}}' "$net")
+    if [[ "$count" == 0 ]]; then docker network rm "$net" >/dev/null
+    else say "网络仍有其他容器连接，保留：$net"; fi
+  done
+  rm -f -- /etc/systemd/system/joplin-backup.timer /etc/systemd/system/joplin-backup.service
+  systemctl daemon-reload
+  if [[ "$mode" == 1 ]]; then
+    # Keep only key and backup at the install root, plus legacy backup/key if present.
+    if [[ -d "$ROOT" ]]; then
+      find "$ROOT" -mindepth 1 -maxdepth 1 ! -name backup ! -name key -exec rm -rf --one-file-system -- {} +
+    fi
+    if [[ -f "$LEGACY_KEY" && ! -f "$KEY" ]]; then
+      prepare_dirs
+      install -m 600 "$LEGACY_KEY" "$KEY"
+    fi
+    # Keep the legacy key if it differs; do not destroy access to old backup files.
+    find "$STATE" -mindepth 1 -maxdepth 1 ! -name operation.lock ! -name identity.txt -exec rm -rf --one-file-system -- {} +
+    say "已保留本地备份及解密私钥；恢复时重新配置 WebDAV。"
+    if [[ -d "$LEGACY_BACK" ]]; then say "旧版备份目录保留：$LEGACY_BACK"; fi
+  else
+    rm -rf --one-file-system -- "$ROOT" "$LEGACY_BACK"
+    find "$STATE" -mindepth 1 -maxdepth 1 ! -name operation.lock -exec rm -rf --one-file-system -- {} +
+    say "本地部署、备份、私钥和管理配置已清理。远端备份未删除。"
+  fi
+  # Images are cache, not data. Never force-remove or prune shared images.
+  say "卸载完成；Docker 镜像缓存、Docker/Compose 和其他项目未修改。"
+  say "管理脚本 $SELF 保留。执行 jp install 重新安装，或 jp restore 恢复。"
+}
 status(){
   say "管理器 $VERSION | 数据目录 $ROOT | 备份目录 $BACK"
   if [[ -e "$FROZEN" ]]; then say "冻结：禁止常规启动"; fi
@@ -677,6 +804,7 @@ jp prune                         校验最新备份后，仅保留一份（本�
 jp timer hourly|daily / timer-off  自动备份管理
 jp key-import KEY                导入原始 age 私钥（不覆盖）
 jp setup                         检查 Docker/Compose，补齐备份工具依赖
+jp uninstall                     卸载 Joplin/PG16，可选彻底清理本地数据，保留 jp
 jp help                          显示命令
 HELP
 }
@@ -799,6 +927,7 @@ ui_render(){
   ui_section '系统维护'
   ui_pair 15 '更新 Joplin' 21 '更新 PostgreSQL 16'
   ui_pair 19 查看初始密码 23 更新部署参数
+  ui_option 24 卸载程序
   printf '\n'
   ui_rule
   ui_option 00 退出管理
@@ -823,14 +952,14 @@ menu(){
   while true; do
     ui_init
     ui_render
-    printf '  %s请选择操作 [00-23]：%s' "$UI_BOLD$UI_CYAN" "$UI_RESET"
+    printf '  %s请选择操作 [00-24]：%s' "$UI_BOLD$UI_CYAN" "$UI_RESET"
     read -r REPLY || return 0
     cmd= arg= rc=0
     case "$REPLY" in
       01|1) cmd=install;; 02|2) cmd=status;; 03|3) cmd=start;; 04|4) cmd=stop;; 05|5) cmd=logs;;
       06|6) cmd=backup;; 07|7) cmd=remote-config;; 08|8) cmd=remote-list;; 09|9) cmd=download;;
       10) cmd=verify;; 11) cmd=test;; 12) cmd=freeze;; 13) cmd=restore;; 14) cmd=activate;;
-      15) cmd=update-app;; 16) cmd=timer;; 17) cmd=timer-off;; 18) cmd=sync;; 19) cmd=admin-password;; 20) cmd=key-import;; 21) cmd=update-db;; 22) cmd=prune;; 23) cmd=upgrade-layout;;
+      15) cmd=update-app;; 16) cmd=timer;; 17) cmd=timer-off;; 18) cmd=sync;; 19) cmd=admin-password;; 20) cmd=key-import;; 21) cmd=update-db;; 22) cmd=prune;; 23) cmd=upgrade-layout;; 24) cmd=uninstall;;
       00|0|q|Q) return 0;;
       *) printf '  %s无效选项，请重新输入。%s\n' "$UI_YELLOW" "$UI_RESET"; read -r -p '  按 Enter 返回菜单…' REPLY || return 0; continue;;
     esac
@@ -871,7 +1000,7 @@ shift || true
 # Serialize mutations, restores and scheduled backups.
 exec 9>"$STATE/operation.lock"
 flock -w 60 9 || die "另一项操作进行中，请稍后重试"
-copy_legacy
+if [[ "$cmd" != uninstall ]]; then copy_legacy; fi
 case "$cmd" in
   setup) setup;;
   install) install_app;;
@@ -894,6 +1023,7 @@ case "$cmd" in
   update-app) update_app;;
   update-db) update_db;;
   upgrade-layout) upgrade_layout;;
+  uninstall) uninstall_app;;
   prune) prune_local "$@";;
   timer) need; timer "${1:-hourly}";;
   timer-off) systemctl disable --now joplin-backup.timer;;
