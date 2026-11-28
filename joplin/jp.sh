@@ -710,7 +710,7 @@ ui_render(){
   ui_pair 12 冻结源端并备份 13 恢复备份
   ui_pair 14 激活恢复服务 20 导入解密私钥
   ui_section '系统维护'
-  ui_pair 15 更新 Joplin 21 更新 PostgreSQL 16
+  ui_pair 15 '更新 Joplin' 21 '更新 PostgreSQL 16'
   ui_pair 19 查看初始密码 23 更新部署参数
   printf '\n'
   ui_rule
