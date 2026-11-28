@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# Joplin Manager v1.0.2 - Debian/Ubuntu, single-node disaster recovery
+# Joplin Manager v1.0.3 - Debian/Ubuntu, single-node disaster recovery
 set -Eeuo pipefail
 umask 077
 ROOT=/opt/joplin
 STATE=/etc/joplin-manager
-BACK=/var/backups/joplin
+BACK=$ROOT/backup
+KEYDIR=$ROOT/key
+LEGACY_BACK=/var/backups/joplin
+LEGACY_KEY=$STATE/identity.txt
 SELF=/usr/local/bin/jp
-KEY=$STATE/identity.txt
+KEY=$KEYDIR/identity.txt
 REMOTE=$STATE/remote
 RC=$STATE/rclone.conf
 FROZEN=$STATE/frozen
 TMP=
 TEST_CONTAINER=
-VERSION=1.0.2
+VERSION=1.0.3
 die(){ echo "[错误] $*" >&2; exit 1; }
 say(){ echo "[提示] $*"; }
 cleanup(){
@@ -22,14 +25,66 @@ cleanup(){
 trap cleanup EXIT
 trap 'echo "[错误] 操作失败（行 $LINENO），请检查日志；不会自动删除已有数据库。" >&2' ERR
 [[ $EUID -eq 0 ]] || die "请使用 root 或 sudo"
-mkdir -p "$STATE" "$BACK"
-chmod 700 "$STATE" "$BACK"
+mkdir -p "$STATE"
+chmod 700 "$STATE"
 ask(){ read -r -p "$1" REPLY; }
 confirm(){ ask "$1（输入 YES 确认）: "; [[ "$REPLY" == YES ]] || die "已取消"; }
 dc(){ env -u APP_IMAGE -u PG_IMAGE -u APP_BASE_URL -u BIND_IP -u HOST_PORT -u POSTGRES_PASSWORD -u DEFAULT_ADMIN_PASSWORD docker compose --project-name joplin-managed --project-directory "$ROOT" --env-file "$ROOT/.env" -f "$ROOT/compose.yaml" "$@"; }
 val(){ sed -n "s/^$1=//p" "$ROOT/.env"; }
 need(){ [[ -f "$ROOT/.env" && -f "$ROOT/compose.yaml" ]] || die "尚未安装或恢复"; }
-temp(){ TMP=$(mktemp -d "$BACK/.work.XXXXXXXX"); }
+prepare_dirs(){
+  [[ ! -L "$ROOT" && ! -L "$BACK" && ! -L "$KEYDIR" ]] || die "拒绝使用符号链接目录"
+  mkdir -p "$BACK" "$KEYDIR"
+  chmod 700 "$ROOT" "$BACK" "$KEYDIR"
+}
+fresh_target(){
+  [[ ! -e "$FROZEN" && ! -L "$ROOT" ]] || die "已有冻结标记或非标准目录；拒绝覆盖"
+  if [[ -e "$ROOT" ]]; then
+    [[ -d "$ROOT" ]] || die "部署路径不是目录"
+    [[ -z $(find "$ROOT" -mindepth 1 -maxdepth 1 ! -name key ! -name backup -print -quit) ]] || die "已有部署数据；只允许预先存在 key、backup 目录"
+    for d in "$BACK" "$KEYDIR"; do
+      [[ ! -L "$d" && ( ! -e "$d" || -d "$d" ) ]] || die "非法目录：$d"
+    done
+  fi
+}
+fresh_containers(){
+  local ids n
+  ids=$(docker ps -aq --filter label=com.docker.compose.project=joplin-managed)
+  [[ -z "$ids" ]] || die "存在旧 Joplin Compose 容器；拒绝复用"
+  for n in joplin-server PostgreSQL16; do
+    if docker container inspect "$n" >/dev/null 2>&1; then die "容器名称已占用：$n"; fi
+  done
+}
+copy_legacy(){
+  # Only migrate an existing managed deployment. Never generate a replacement key.
+  [[ -f "$ROOT/.env" && -f "$ROOT/compose.yaml" ]] || return 0
+  [[ ! -f "$STATE/layout-paths-v103" ]] || return 0
+  prepare_dirs
+  local f target tmp
+  if [[ -f "$LEGACY_KEY" ]]; then
+    if [[ -e "$KEY" ]]; then
+      cmp -s "$LEGACY_KEY" "$KEY" || die "新旧私钥不同，拒绝覆盖"
+    else
+      install -m 600 "$LEGACY_KEY" "$KEY"
+    fi
+  fi
+  shopt -s nullglob
+  for f in "$LEGACY_BACK"/joplin-*.tar.gz.age "$LEGACY_BACK"/joplin-*.tar.gz.age.uploaded; do
+    target="$BACK/$(basename "$f")"
+    if [[ -e "$target" ]]; then
+      cmp -s "$f" "$target" || die "同名旧备份内容不同：$target"
+    else
+      tmp=$(mktemp "$BACK/.copy.XXXXXXXX")
+      if ! cp -- "$f" "$tmp" || ! cmp -s "$f" "$tmp"; then rm -f -- "$tmp"; die "旧备份复制失败：$f"; fi
+      chmod 600 "$tmp"
+      mv -- "$tmp" "$target"
+    fi
+  done
+  shopt -u nullglob
+  touch "$STATE/layout-paths-v103"
+  say "旧密钥和备份已兼容复制至新目录（原文件保留）"
+}
+temp(){ prepare_dirs; TMP=$(mktemp -d "$BACK/.work.XXXXXXXX"); }
 setup(){
   . /etc/os-release
   [[ "$ID" == debian || "$ID" == ubuntu ]] || die "仅支持 Debian/Ubuntu"
@@ -51,6 +106,7 @@ setup(){
   docker compose version
 }
 keygen(){
+  prepare_dirs
   if [[ ! -f "$KEY" ]]; then
     age-keygen -o "$KEY"
     chmod 600 "$KEY"
@@ -60,6 +116,7 @@ keygen(){
 keyimport(){
   [[ $# == 1 && -f "$1" ]] || die "用法 jp key-import /path/identity.txt"
   age-keygen -y "$1" >/dev/null
+  prepare_dirs
   if [[ -f "$KEY" ]]; then
     cmp -s "$1" "$KEY" || die "已有不同私钥；不覆盖。恢复可传入指定私钥，或先安全归档现有私钥"
   else
@@ -70,6 +127,7 @@ compose_text(){
 cat <<'YAML'
 services:
   db:
+    container_name: PostgreSQL16
     image: ${PG_IMAGE}
     restart: unless-stopped
     environment:
@@ -85,6 +143,7 @@ services:
       timeout: 5s
       retries: 60
   app:
+    container_name: joplin-server
     image: ${APP_IMAGE}
     restart: unless-stopped
     depends_on:
@@ -117,7 +176,7 @@ for line in p.read_text().splitlines():
     data[k]=v
 keys={"APP_IMAGE","PG_IMAGE","APP_BASE_URL","BIND_IP","HOST_PORT","POSTGRES_PASSWORD","DEFAULT_ADMIN_PASSWORD"}
 if set(data)!=keys: raise SystemExit("Unexpected environment keys")
-patterns={"APP_IMAGE":r"(?:docker\.io/)?joplin/server@sha256:[0-9a-f]{64}","PG_IMAGE":r"(?:(?:docker\.io/)?library/)?postgres@sha256:[0-9a-f]{64}","POSTGRES_PASSWORD":r"[0-9a-f]{48}","DEFAULT_ADMIN_PASSWORD":r"[0-9a-f]{48}","HOST_PORT":r"[0-9]{1,5}","APP_BASE_URL":r"https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?"}
+patterns={"APP_IMAGE":r"(?:docker\.io/)?joplin/server@sha256:[0-9a-f]{64}","PG_IMAGE":r"(?:(?:docker\.io/)?library/)?postgres@sha256:[0-9a-f]{64}","POSTGRES_PASSWORD":r"[0-9a-f]{48}","DEFAULT_ADMIN_PASSWORD":r"(?:admin|[0-9a-f]{48})","HOST_PORT":r"[0-9]{1,5}","APP_BASE_URL":r"https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?"}
 for k,p in patterns.items():
     if not re.fullmatch(p,data[k]): raise SystemExit("Invalid "+k)
 ipaddress.IPv4Address(data["BIND_IP"])
@@ -126,10 +185,12 @@ u=urllib.parse.urlsplit(data["APP_BASE_URL"])
 if not u.hostname or (u.port is not None and not 1<=u.port<=65535): raise SystemExit("Invalid URL")
 PY
 }
+compose_legacy(){ compose_text | sed '/^    container_name: PostgreSQL16$/d; /^    container_name: joplin-server$/d'; }
+known_compose(){ cmp -s "$1" <(compose_text) || cmp -s "$1" <(compose_legacy); }
 managed(){
   need
   validate_env "$ROOT/.env"
-  cmp -s "$ROOT/compose.yaml" <(compose_text) || die "Compose 已被手工修改；本脚本不支持自定义存储或拓扑，请先自行完整备份"
+  known_compose "$ROOT/compose.yaml" || die "Compose 已被手工修改；本脚本不支持自定义存储或拓扑，请先自行完整备份"
 }
 pin(){
   docker pull "$1" >&2
@@ -181,14 +242,15 @@ UNIT
   systemctl restart joplin-backup.timer
 }
 install_app(){
-  [[ ! -e "$ROOT" && ! -e "$FROZEN" ]] || die "已有部署目录或冻结标记；拒绝覆盖"
+  fresh_target
   setup
+  fresh_containers
   keygen
   local base ip port tag app pg
   ask "外部访问地址（如 https://joplin.example.com，不含末尾 /）: "; base=$REPLY
   ask "监听 IPv4 [0.0.0.0]（适配 NPM；也可填写宿主机内网IP）: "; ip=${REPLY:-0.0.0.0}
   [[ "$ip" != 0.0.0.0 ]] || confirm "全网卡监听可能直接暴露服务，请先配置防火墙"
-  ask "宿主端口 [22300]: "; port=${REPLY:-22300}
+  ask "宿主端口 [30001]: "; port=${REPLY:-30001}
   ask "Joplin 官方镜像标签 [latest]（仅首次拉取，之后锁定 digest）: "; tag=${REPLY:-latest}
   [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || die "无效标签"
   app=$(pin "joplin/server:$tag"); pg=$(pin postgres:16)
@@ -200,10 +262,10 @@ APP_BASE_URL=$base
 BIND_IP=$ip
 HOST_PORT=$port
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
-DEFAULT_ADMIN_PASSWORD=$(openssl rand -hex 24)
+DEFAULT_ADMIN_PASSWORD=admin
 ENV
   validate_env "$TMP/.env"
-  mkdir -m 700 "$ROOT"
+  prepare_dirs
   install -m 600 "$TMP/.env" "$ROOT/.env"
   compose_text >"$ROOT/compose.yaml"
   dc config -q
@@ -211,7 +273,7 @@ ENV
   waitdb
   dc up -d app
   health
-  say "安装完成。管理员 admin@localhost；初始密码：jp admin-password（仅首次；登录后立即修改并创建普通同步用户）"
+  say "安装完成。管理员 admin@localhost；初始密码 admin（仅首次；登录后立即修改并创建普通同步用户）"
   say "请立即配置 HTTPS、异地备份与私钥离线保管。"
   rm -rf "$TMP"; TMP=
   backup
@@ -306,7 +368,7 @@ PY
   grep -qx 'format=1' "$TMP/manifest"
   grep -qx 'pg_major=16' "$TMP/manifest"
   validate_env "$TMP/.env"
-  cmp -s "$TMP/compose.yaml" <(compose_text) || die "未知 Compose 模板"
+  known_compose "$TMP/compose.yaml" || die "未知 Compose 模板"
   say "加密认证、归档结构、配置与 SHA256 校验通过"
 }
 test_restore(){
@@ -326,15 +388,16 @@ test_restore(){
   say "独立临时数据库完整恢复成功；未启动 Joplin 应用，未接触正式数据"
 }
 restore(){
-  [[ ! -e "$ROOT" && ! -e "$FROZEN" ]] || die "恢复仅允许全新目标；已有目录/冻结标记绝不覆盖"
+  fresh_target
   [[ $# -ge 1 ]] || die "用法 jp restore FILE [KEY]"
   setup
+  fresh_containers
   unpack "$1" "${2:-$KEY}"
   local base ip port
   ask "恢复后外部地址 [原地址]: "; base=${REPLY:-$(sed -n 's/^APP_BASE_URL=//p' "$TMP/.env")}
   ask "新服务器监听IPv4 [0.0.0.0]（适配 NPM）: "; ip=${REPLY:-0.0.0.0}
   [[ "$ip" != 0.0.0.0 ]] || confirm "确认防火墙限制直连"
-  ask "新服务器宿主端口 [原端口]: "; port=${REPLY:-$(sed -n 's/^HOST_PORT=//p' "$TMP/.env")}
+  ask "新服务器宿主端口 [30001]: "; port=${REPLY:-30001}
   python3 - "$TMP/.env" "$base" "$ip" "$port" <<'PY'
 import sys
 from pathlib import Path
@@ -345,7 +408,7 @@ PY
   validate_env "$TMP/.env"
   keyimport "${2:-$KEY}"
   confirm "确认目标为空且要导入备份；原服务器应隔离，客户端应暂停同步"
-  mkdir -m 700 "$ROOT"
+  prepare_dirs
   touch "$FROZEN"
   touch "$STATE/restore-in-progress"
   install -m 600 "$TMP/.env" "$ROOT/.env"
@@ -444,9 +507,41 @@ prune_local(){
     fi
   done
 }
+upgrade_layout(){
+  managed
+  [[ ! -e "$FROZEN" ]] || die "冻结状态不可更新部署参数"
+  local n id project port
+  for n in joplin-server PostgreSQL16; do
+    if id=$(docker container inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$n" 2>/dev/null); then
+      [[ "$id" == joplin-managed ]] || die "容器名称被其他项目占用：$n"
+    fi
+  done
+  ask "宿主端口 [30001]: "; port=${REPLY:-30001}
+  [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || die "无效端口"
+  confirm "将监听改为 0.0.0.0:$port 并使用固定容器名。请确认防火墙、NPM 上游端口及短暂停机；现有账号密码不变"
+  dc up -d db
+  waitdb
+  touch "$FROZEN"
+  dc stop app
+  backup
+  cp "$ROOT/.env" "$ROOT/.env.before-layout"
+  cp "$ROOT/compose.yaml" "$ROOT/compose.yaml.before-layout"
+  touch "$STATE/update-in-progress"
+  dc stop db
+  sed -i "s/^BIND_IP=.*/BIND_IP=0.0.0.0/;s/^HOST_PORT=.*/HOST_PORT=$port/" "$ROOT/.env"
+  validate_env "$ROOT/.env"
+  compose_text >"$ROOT/compose.yaml"
+  dc config -q
+  dc up -d db
+  waitdb
+  if ! dc up -d app || ! ( health ); then dc stop app || true; die "更新失败，保持冻结；原数据库与备份保留"; fi
+  rm -f "$STATE/update-in-progress" "$FROZEN"
+  say "部署参数更新完成：joplin-server / PostgreSQL16 / 0.0.0.0:$port；请更新 NPM 上游端口"
+}
 download(){
   [[ $# == 1 && "$1" =~ ^joplin-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.tar\.gz\.age$ ]] || die "用法 jp download 备份文件名"
   local r f
+  prepare_dirs
   r=$(remote_value); f="$BACK/$1"
   [[ ! -e "$f" ]] || die "本地同名文件已存在，拒绝覆盖"
   temp
@@ -460,7 +555,7 @@ status(){
   if [[ -e "$FROZEN" ]]; then say "冻结：禁止常规启动"; fi
   if [[ -f "$ROOT/.env" ]]; then dc ps; say "PG=$(val PG_IMAGE)"; say "Joplin=$(val APP_IMAGE)"; fi
   systemctl list-timers joplin-backup.timer --all --no-pager || true
-  df -h "$BACK"
+  df -h "$ROOT" 2>/dev/null || df -h "$STATE"
   if [[ -s "$REMOTE" ]]; then say "异地：$(remote_value)"; else say "异地：未配置"; fi
   ls -lt "$BACK"/joplin-*.tar.gz.age 2>/dev/null | head -n 10 || true
 }
@@ -478,6 +573,7 @@ jp freeze                        停止应用并生成迁移最终备份
 jp restore FILE [KEY]            新服务器空目录恢复（不启动应用）
 jp activate                      确认旧主隔离后启动冻结实例
 jp update-app / update-db        先备份再升级 Joplin / PG16 小版本
+jp upgrade-layout                旧版容器名、监听地址及端口迁移（保留数据库与账号）
 jp prune DAYS                    仅清理已回读验证的旧本地备份（最少保留3份）
 jp timer hourly|daily / timer-off  自动备份管理
 jp key-import KEY                导入原始 age 私钥（不覆盖）
@@ -494,14 +590,14 @@ menu(){
     echo "10 验证  11 恢复演练  12 冻结迁移  13 恢复"
     echo "14 激活  15 更新应用  16 定时备份  17 关闭定时"
     echo "18 重试异地上传  19 初始密码  20 导入私钥"
-    echo "21 PostgreSQL 16 更新  22 清理本地旧备份  00 退出"
+    echo "21 PostgreSQL 16 更新  22 清理本地旧备份  23 更新部署参数  00 退出"
     ask "请选择: "
     local cmd= arg=
     case "$REPLY" in
       01|1) cmd=install;; 02|2) cmd=status;; 03|3) cmd=start;; 04|4) cmd=stop;; 05|5) cmd=logs;;
       06|6) cmd=backup;; 07|7) cmd=remote-config;; 08|8) cmd=remote-list;; 09|9) cmd=download;;
       10) cmd=verify;; 11) cmd=test;; 12) cmd=freeze;; 13) cmd=restore;; 14) cmd=activate;;
-      15) cmd=update-app;; 16) cmd=timer;; 17) cmd=timer-off;; 18) cmd=sync;; 19) cmd=admin-password;; 20) cmd=key-import;; 21) cmd=update-db;; 22) cmd=prune;;
+      15) cmd=update-app;; 16) cmd=timer;; 17) cmd=timer-off;; 18) cmd=sync;; 19) cmd=admin-password;; 20) cmd=key-import;; 21) cmd=update-db;; 22) cmd=prune;; 23) cmd=upgrade-layout;;
       00|0) return;; *) continue;;
     esac
     case "$cmd" in
@@ -516,6 +612,7 @@ shift || true
 # Serialize mutations, restores and scheduled backups.
 exec 9>"$STATE/operation.lock"
 flock -w 60 9 || die "另一项操作进行中，请稍后重试"
+copy_legacy
 case "$cmd" in
   setup) setup;;
   install) install_app;;
@@ -537,6 +634,7 @@ case "$cmd" in
   activate) activate;;
   update-app) update_app;;
   update-db) update_db;;
+  upgrade-layout) upgrade_layout;;
   prune) prune_local "$@";;
   timer) need; timer "${1:-hourly}";;
   timer-off) systemctl disable --now joplin-backup.timer;;
