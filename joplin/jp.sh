@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Joplin Manager v1.0.1 - Debian/Ubuntu, single-node disaster recovery
+# Joplin Manager v1.0.2 - Debian/Ubuntu, single-node disaster recovery
 set -Eeuo pipefail
 umask 077
 ROOT=/opt/joplin
@@ -12,7 +12,7 @@ RC=$STATE/rclone.conf
 FROZEN=$STATE/frozen
 TMP=
 TEST_CONTAINER=
-VERSION=1.0.1
+VERSION=1.0.2
 die(){ echo "[错误] $*" >&2; exit 1; }
 say(){ echo "[提示] $*"; }
 cleanup(){
@@ -186,7 +186,7 @@ install_app(){
   keygen
   local base ip port tag app pg
   ask "外部访问地址（如 https://joplin.example.com，不含末尾 /）: "; base=$REPLY
-  ask "监听 IPv4 [127.0.0.1]（容器 NPM 请填可达的宿主机内网IP）: "; ip=${REPLY:-127.0.0.1}
+  ask "监听 IPv4 [0.0.0.0]（适配 NPM；也可填写宿主机内网IP）: "; ip=${REPLY:-0.0.0.0}
   [[ "$ip" != 0.0.0.0 ]] || confirm "全网卡监听可能直接暴露服务，请先配置防火墙"
   ask "宿主端口 [22300]: "; port=${REPLY:-22300}
   ask "Joplin 官方镜像标签 [latest]（仅首次拉取，之后锁定 digest）: "; tag=${REPLY:-latest}
@@ -332,7 +332,7 @@ restore(){
   unpack "$1" "${2:-$KEY}"
   local base ip port
   ask "恢复后外部地址 [原地址]: "; base=${REPLY:-$(sed -n 's/^APP_BASE_URL=//p' "$TMP/.env")}
-  ask "新服务器监听IPv4 [127.0.0.1]: "; ip=${REPLY:-127.0.0.1}
+  ask "新服务器监听IPv4 [0.0.0.0]（适配 NPM）: "; ip=${REPLY:-0.0.0.0}
   [[ "$ip" != 0.0.0.0 ]] || confirm "确认防火墙限制直连"
   ask "新服务器宿主端口 [原端口]: "; port=${REPLY:-$(sed -n 's/^HOST_PORT=//p' "$TMP/.env")}
   python3 - "$TMP/.env" "$base" "$ip" "$port" <<'PY'
