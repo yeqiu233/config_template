@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Joplin Manager v1.0.10 - Debian/Ubuntu, single-node disaster recovery
+# Joplin Manager v1.0.11 - Debian/Ubuntu, single-node disaster recovery
 set -Eeuo pipefail
 umask 077
 ROOT=/opt/joplin
@@ -16,7 +16,7 @@ FROZEN=$STATE/frozen
 TMP=
 TEST_CONTAINER=
 RESTORE_STAGE=
-VERSION=1.0.10
+VERSION=1.0.11
 die(){ echo "[错误] $*" >&2; exit 1; }
 say(){ echo "[提示] $*"; }
 cleanup(){
@@ -30,7 +30,7 @@ trap 'echo "[错误] 操作失败（行 $LINENO），请检查日志；不会自
 mkdir -p "$STATE"
 chmod 700 "$STATE"
 ask(){ read -r -p "$1" REPLY; }
-confirm(){ ask "$1（输入 YES 确认）: "; [[ "$REPLY" == YES ]] || die "已取消"; }
+confirm(){ ask "$1（输入 确认 继续）: "; [[ "$REPLY" == 确认 || "$REPLY" == YES ]] || die "已取消"; }
 dc(){ env -u APP_IMAGE -u PG_IMAGE -u APP_BASE_URL -u BIND_IP -u HOST_PORT -u POSTGRES_PASSWORD -u DEFAULT_ADMIN_PASSWORD docker compose --project-name joplin-managed --project-directory "$ROOT" --env-file "$ROOT/.env" -f "$ROOT/compose.yaml" "$@"; }
 val(){ sed -n "s/^$1=//p" "$ROOT/.env"; }
 need(){ [[ -f "$ROOT/.env" && -f "$ROOT/compose.yaml" ]] || die "尚未安装或恢复"; }
@@ -247,7 +247,7 @@ health(){
 }
 timer(){
   local schedule=${1:-hourly}
-  [[ "$schedule" == hourly || "$schedule" == daily ]] || die "仅支持 hourly 或 daily"
+  [[ "$schedule" == hourly || "$schedule" == daily ]] || die "仅支持每小时或每天（命令参数：hourly / daily）"
   cat >/etc/systemd/system/joplin-backup.service <<'UNIT'
 [Unit]
 Description=Joplin encrypted database backup
@@ -321,15 +321,83 @@ remote_value(){
   printf '%s' "${r%/}"
 }
 remote_config(){
-  rcl config
-  [[ ! -f "$RC" ]] || chmod 600 "$RC"
-  ask "异地目录（如 webdav:joplin-backups，必须为本实例独占目录）: "
-  local r=$REPLY
-  [[ "$r" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*:.+ && "$r" != *$'\n'* ]] || die "无效远端路径"
-  rcl mkdir "$r"
-  rcl lsf "$r" >/dev/null
-  confirm "确认此目录仅供当前 Joplin 实例使用；每次验证新备份后自动删除本目录旧 Joplin 备份，仅保留一份"
-  printf '%s\n' "${r%/}" >"$REMOTE"
+  local action=1 r='' url user pass repeat vendor folder
+  if [[ "${1:-}" != --restore && -s "$REMOTE" ]]; then
+    printf '\n  WebDAV 异地备份配置\n'
+    printf '  当前备份位置：%s\n' "$(remote_value)"
+    printf '  1  重新设置 WebDAV\n  2  测试现有连接\n  0  返回\n'
+    ask '请选择 [1/2/0]：'
+    action=$REPLY
+    case "$action" in
+      1) ;;
+      2)
+        if rcl lsf "$(remote_value)" >/dev/null 2>&1; then
+          say "WebDAV 连接与目录读取正常"
+        else
+          die "WebDAV 连接测试失败，请检查服务地址、账号、密码及目录权限"
+        fi
+        return 0;;
+      0|'') return 0;;
+      *) die "无效选项";;
+    esac
+  fi
+  printf '\n  WebDAV 异地备份配置\n'
+  ask '请输入 WebDAV 完整访问地址（例如 https://dav.example.com/dav/，回车取消）：'
+  url=$REPLY
+  if [[ -z "$url" ]]; then
+    [[ "${1:-}" != --restore ]] || die "已取消配置，未执行恢复"
+    return 0
+  fi
+  [[ "$url" =~ ^https?://[^[:space:]]+$ && "${url#*://}" != *@* && "$url" != *\#* && "$url" != *\?* ]] || die "请输入完整 WebDAV 地址，不要在地址中包含账号、密码、查询参数或片段"
+  [[ "$url" == https://* ]] || confirm "当前地址使用未加密的 HTTP，账号密码可能被窃听"
+  ask '请输入 WebDAV 登录账号：'
+  user=$REPLY
+  [[ -n "$user" && "$user" != *[[:cntrl:]]* ]] || die "登录账号不能为空或包含控制字符"
+  read -r -s -p '请输入 WebDAV 登录密码：' pass; printf '\n'
+  read -r -s -p '请再次输入 WebDAV 登录密码：' repeat; printf '\n'
+  [[ -n "$pass" && "$pass" == "$repeat" ]] || die "密码不能为空且两次输入必须一致"
+  unset repeat
+  printf '\n  WebDAV 服务类型\n  1  通用 WebDAV（默认，适用大多数服务）\n  2  Nextcloud\n  3  ownCloud\n  4  SharePoint\n'
+  ask '请选择 [1/2/3/4，默认 1]：'
+  case "$REPLY" in
+    1|'') vendor=other;; 2) vendor=nextcloud;; 3) vendor=owncloud;; 4) vendor=sharepoint;;
+    *) die "无效服务类型";;
+  esac
+  ask '请输入备份目录 [joplin-backups]（相对于 WebDAV 地址）：'
+  folder=${REPLY:-joplin-backups}
+  folder=${folder#/}; folder=${folder%/}
+  [[ -n "$folder" && "$folder" != *[[:cntrl:]]* && "$folder" != *:* && "/$folder/" != */../* && "/$folder/" != */./* ]] || die "备份目录无效；不能使用根目录或上级目录"
+  say "备份目录：$folder"
+  confirm "确认该目录由当前 Joplin 实例独占；新备份验证成功后仅保留最近一份"
+  # Stage config in a private directory. Existing configuration remains intact
+  # until connectivity checks pass. A fresh remote name preserves old mappings.
+  (
+    local stage remote_name obscured target
+    stage=$(mktemp -d "$STATE/.webdav.XXXXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+    if [[ -f "$RC" ]]; then cp -- "$RC" "$stage/rclone.conf"; else : >"$stage/rclone.conf"; fi
+    chmod 600 "$stage/rclone.conf"
+    remote_name="joplin-webdav-$(openssl rand -hex 6)"
+    target="$remote_name:$folder"
+    obscured=$(printf '%s' "$pass" | rclone obscure - 2>/dev/null) || die "密码保护处理失败，原配置未修改"
+    unset pass
+    [[ -n "$obscured" ]] || die "密码保护处理失败，原配置未修改"
+    if ! rclone --config "$stage/rclone.conf" --ask-password=false config create "$remote_name" webdav "url=$url" "vendor=$vendor" "user=$user" "pass=$obscured" --non-interactive --no-obscure >/dev/null 2>&1; then
+      die "生成 WebDAV 配置失败，请检查 rclone 版本；原配置未修改"
+    fi
+    unset obscured
+    say "正在测试 WebDAV 连接..."
+    if [[ "${1:-}" != --restore ]]; then
+      rclone --config "$stage/rclone.conf" --ask-password=false mkdir "$target" >/dev/null 2>&1 || die "无法访问或创建备份目录，请检查地址、账号密码及写入权限；原配置未修改"
+    fi
+    rclone --config "$stage/rclone.conf" --ask-password=false lsf "$target" >/dev/null 2>&1 || die "无法读取备份目录，请检查地址、账号密码及目录权限；原配置未修改"
+    printf '%s\n' "$target" >"$stage/remote"
+    chmod 600 "$stage/rclone.conf" "$stage/remote"
+    mv -f -- "$stage/rclone.conf" "$RC"
+    mv -f -- "$stage/remote" "$REMOTE"
+    say "WebDAV 配置保存成功，目录读取测试通过"
+  ) || die "WebDAV 配置未完成"
+  unset pass
   if [[ "${1:-}" != --restore ]]; then sync_remote; fi
 }
 upload(){
@@ -811,8 +879,8 @@ for c in json.load(sys.stdin):
     2)
       say "完全清理将永久删除本地所有笔记数据库、备份、解密私钥、WebDAV 凭据及旧版备份。"
       say "WebDAV 加密备份如果没有独立保存的私钥，将无法恢复。"
-      ask "确认已独立保存可恢复的备份和私钥，或明确不再需要数据。输入 DELETE JOPLIN 确认："
-      [[ "$REPLY" == 'DELETE JOPLIN' ]] || die "已取消";;
+      ask "确认已独立保存可恢复的备份和私钥，或明确不再需要数据。输入 彻底删除 确认："
+      [[ "$REPLY" == '彻底删除' || "$REPLY" == 'DELETE JOPLIN' ]] || die "已取消";;
     *) say "已取消"; return 0;;
   esac
   if [[ "$mode" == 1 ]]; then
@@ -885,8 +953,8 @@ admin_manage(){
   [[ -n "$rows" ]] || die "数据库中没有管理员账号"
   mapfile -t ids <<< "$rows"
   printf '\n  当前管理员（实时读取数据库）\n'
-  "${db[@]}" -c 'SELECT id, email AS login_email, full_name FROM public.users WHERE is_admin=1 ORDER BY id;'
-  printf '\n  1  仅修改登录账号（Email）\n  2  仅重置密码\n  3  同时修改账号和密码\n  4  修改管理员昵称（Full name）\n  0  返回\n'
+  "${db[@]}" -c 'SELECT id AS "用户编号", email AS "登录账号", full_name AS "管理员昵称" FROM public.users WHERE is_admin=1 ORDER BY id;'
+  printf '\n  1  仅修改登录账号（邮箱）\n  2  仅重置密码\n  3  同时修改账号和密码\n  4  修改管理员昵称\n  0  返回\n'
   ask '请选择 [1/2/3/4/0]：'
   case "$REPLY" in
     1) mode=email;; 2) mode=password;; 3) mode=both;; 4) mode=name;;
@@ -903,7 +971,7 @@ admin_manage(){
     [[ -n "$id" ]] || die "未选择有效管理员"
   fi
   if [[ "$mode" == email || "$mode" == both ]]; then
-    ask '请输入新的登录账号（Email，例如 admin@localhost）：'
+    ask '请输入新的登录账号（邮箱，例如 admin@localhost）：'
     email=${REPLY,,}
     [[ ${#email} -le 254 && "$email" =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+$ ]] || die "请输入有效的邮箱格式账号"
   fi
@@ -942,7 +1010,7 @@ admin_manage(){
         const hash = await auth.hashPassword(password);
         if (!await auth.checkPassword(password, hash)) throw Error("hash verification failed");
         process.stdout.write(hash);
-      })().catch(() => { process.stderr.write("Joplin password hashing failed\n"); process.exit(1); });
+      })().catch(() => { process.stderr.write("Joplin 密码加密失败\n"); process.exit(1); });
     ') || die "无法生成密码哈希，请确认 Joplin 容器正在运行且版本兼容；数据库未修改"
     unset pw
     [[ "$hash" =~ ^\$2[aby]\$10\$[./A-Za-z0-9]{53}$ ]] || die "密码哈希格式异常；数据库未修改"
@@ -1033,7 +1101,7 @@ ui_state(){
   case "$1" in
     running) printf '%s运行中%s' "$UI_GREEN" "$UI_RESET";;
     restarting) printf '%s重启中%s' "$UI_YELLOW" "$UI_RESET";;
-    exited|dead|created|paused|removing) printf '%s未运行 (%s)%s' "$UI_YELLOW" "$1" "$UI_RESET";;
+    exited|dead|created|paused|removing) printf '%s未运行%s' "$UI_YELLOW" "$UI_RESET";;
     missing) printf '%s未创建%s' "$UI_DIM" "$UI_RESET";;
     *) printf '%s未知%s' "$UI_YELLOW" "$UI_RESET";;
   esac
@@ -1158,7 +1226,7 @@ menu(){
       10) cmd=remote-list;; 11) cmd=sync;; 12) cmd=key-menu;;
       13) cmd=update-app;; 14) cmd=update-db;; 15) cmd=admin-manage;; 16) cmd=upgrade-layout;; 17) cmd=uninstall;;
       00|0|q|Q) return 0;;
-      *) printf '  %s无效选项，请重新输入。%s\n' "$UI_YELLOW" "$UI_RESET"; read -r -p '  按 Enter 返回菜单…' REPLY || return 0; continue;;
+      *) printf '  %s无效选项，请重新输入。%s\n' "$UI_YELLOW" "$UI_RESET"; read -r -p '  按回车返回菜单…' REPLY || return 0; continue;;
     esac
     printf '\n'
     case "$cmd" in
@@ -1194,7 +1262,7 @@ menu(){
     esac
     printf '\n'
     if (( rc == 0 )); then printf '  %s操作结束%s\n' "$UI_GREEN" "$UI_RESET"; else printf '  %s操作未完成（退出码 %s），请查看上方提示。%s\n' "$UI_YELLOW" "$rc" "$UI_RESET"; fi
-    read -r -p '  按 Enter 返回菜单…' REPLY || return 0
+    read -r -p '  按回车返回菜单…' REPLY || return 0
   done
 }
 cmd=${1:-menu}
