@@ -1,4 +1,4 @@
-# Joplin Server 管理工具 v1.0.4
+# Joplin Server 管理工具 v1.0.5
 
 面向 Debian / Ubuntu 的个人自托管与灾难恢复方案。独立于 IP Sync、sing-box 和其他项目。
 仅管理本工具全新安装或恢复的实例；不接管已有的自定义 Joplin/PostgreSQL 实例。
@@ -113,7 +113,13 @@ jp upgrade-layout
 
 ## 命令
 
-运行 jp 进入中文菜单；jp help 查看命令。常用：
+运行 jp 进入中文菜单；jp help 查看命令。V1.0.5 优化为分区式终端管理面板，顶部展示本地 Docker 容器状态、监听地址、访问地址、自动备份周期、异地配置、私钥及最近备份信息。不自动进行远程版本检查或 WebDAV 连接测试，避免菜单卡顿；容器运行状态不等同于 HTTPS 服务健康，上传标记不等同于当前远端文件可用。宽终端双列、窄终端单列，支持 NO_COLOR 环境变量关闭颜色。原菜单 00–23 的编号及命令映射保持不变，操作结束后按回车返回。仅更新管理脚本无需重建容器或改变数据库。
+
+```bash
+curl -fL --retry 3 https://raw.githubusercontent.com/yeqiu233/config_template/main/joplin/jp.sh -o /tmp/jp.sh && bash -n /tmp/jp.sh && install -m 755 /tmp/jp.sh /usr/local/bin/jp && jp
+```
+
+常用：
 
 ```bash
 jp status
