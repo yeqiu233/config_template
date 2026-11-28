@@ -1,8 +1,8 @@
-# Joplin Server 管理工具 v1.0.0
+# Joplin Server 管理工具 v1.0.1
 
 面向 Debian / Ubuntu 的个人自托管与灾难恢复方案。独立于 IP Sync、sing-box 和其他项目。
 仅管理本工具全新安装或恢复的实例；不接管已有的自定义 Joplin/PostgreSQL 实例。
-当前为首发版本，尚未在真实 Docker 主机完成端到端测试。先在空闲服务器演练，确认备份可以恢复，再投入生产。
+当前为初期版本，尚未在真实 Docker 主机完成端到端测试。先在空闲服务器演练，确认备份可以恢复，再投入生产。
 
 ## 一键安装
 
@@ -15,7 +15,7 @@ install -m 0755 /tmp/jp.sh /usr/local/bin/jp
 jp install
 ```
 
-如果已有 Docker 但没有 Compose V2，请自行按原 Docker 软件来源补齐 Compose V2；本工具不会自动替换已有 Docker。首次部署将拉取官方 joplin/server（可指定版本标签）和 postgres:16，并锁定实际镜像 digest，禁止未经管理的跨主版本升级。需支持 Docker、systemd、APT，镜像须支持服务器的 CPU 架构。
+**前置要求：请自行安装 Docker Engine 和 Docker Compose V2，并确保 Docker 服务已经运行。** 脚本只检查 Docker、Compose V2 和 Docker 服务可用性；缺失或不可用时直接提示退出，不安装、升级、启动、重启 Docker，不修改 Docker 软件源或服务配置。仅按需安装 ca-certificates、curl、openssl、age、rclone、python3、util-linux 等管理与备份依赖。新服务器迁移恢复同样适用。首次部署将拉取官方 joplin/server（可指定版本标签）和 postgres:16，并锁定实际镜像 digest，禁止未经管理的跨主版本升级。需支持 Docker、systemd、APT，镜像须支持服务器的 CPU 架构。
 
 输入外部地址（例如 https://joplin.example.com）、监听 IPv4 和宿主机端口。默认绑定 127.0.0.1:22300。若 NPM 在 Docker 容器或另一台主机，选择 NPM 可访问的宿主机内网 IP，并在防火墙限制直连（Docker 端口发布可能绕过普通 UFW 规则，需核查实际 Docker 防火墙规则）。禁止将数据库端口暴露到公网。
 
