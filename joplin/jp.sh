@@ -1296,9 +1296,9 @@ ha_load_inputs(){
   ha_private_ip "$HA_LOCAL" && ha_private_ip "$HA_PEER" && [[ "$HA_LOCAL" != "$HA_PEER" ]] && ha_port "$HA_PORT" || die "双机连接配置无效"
 }
 ha_override(){
-  local role=$1 tmp restart=unless-stopped
+  local role=$1 tmp restart=no
   ha_load_inputs
-  [[ "$role" != fenced && "$role" != joining && "$role" != promoting ]] || restart=no
+  [[ "$role" != standby ]] || restart=unless-stopped
   tmp=$(mktemp "$HA/.compose.XXXXXXXX")
   cat >"$tmp" <<YAML
 services:
@@ -1313,7 +1313,7 @@ YAML
   mv -f -- "$tmp" "$HA_OVERRIDE"
 }
 ha_container_no_restart(){
-  local id
+  local id svc
   for svc in app db; do
     id=$(dc ps -a -q "$svc")
     [[ -z "$id" ]] || docker update --restart=no "$id" >/dev/null
@@ -1330,11 +1330,9 @@ ha_app_start(){
   [[ "$(ha_role)" == primary && "$(ha_recovery)" == f ]] || die "只有可写主库允许启动应用"
   dc up -d app
   health
-  # Primary application alone may restart automatically. Standby has no app.
-  local id
-  id=$(dc ps -q app)
-  [[ -n "$id" ]] || die "应用启动失败"
-  docker update --restart=unless-stopped "$id" >/dev/null
+  # Never automatically resurrect a former primary after a host restart.
+  # Without a quorum or fencing agent, its old role is not proof of ownership.
+  say "双机主机重启后需确认角色，再通过 jp 启动服务"
 }
 ha_hba(){
   # Restrict replication to the configured peer. Docker application traffic
@@ -1398,7 +1396,7 @@ ha_primary(){
   [[ ! -e "$FROZEN" && "$(ha_recovery)" == f ]] || die "请先恢复正常可写数据库"
   cmp -s "$ROOT/compose.yaml" <(compose_text) || die "请先执行更新部署参数，使用标准 Compose"
   ha_inputs
-  say "首次配置将短暂停止应用并重建数据库容器，不删除数据"
+  say "配置将短暂停止应用并重建数据库容器，不删除数据；重新配置会更换复制密码，备用机需重新加入"
   confirm "确认配置主库；数据库复制端口仅绑定本机内网地址"
   ha_dir
   pass=$(openssl rand -hex 24)
@@ -1425,7 +1423,7 @@ SQL
   waitdb
   [[ "$(ha_recovery)" == f ]] || die "数据库角色异常，未启动应用"
   ha_app_start
-  say "主服务器配置完成。备用服务器初始化时使用相同镜像、数据库密码和复制密码。"
+  say "主服务器配置完成。备用服务器初始化时使用相同镜像、数据库密码和复制密码。请在 Tailscale ACL 或内网防火墙限制复制端口仅允许对端访问。"
   say "应用镜像：$(val APP_IMAGE)"
   say "数据库镜像：$(val PG_IMAGE)"
   say "复制账号：jp_replica"
@@ -1434,7 +1432,7 @@ SQL
 }
 ha_join(){
   managed
-  local role pass dbpass source_app source_pg image stage archive uid gid
+  local role pass dbpass source_app source_pg image stage archive uid gid line
   role=$(ha_role)
   [[ "$role" == single || "$role" == standby || "$role" == fenced || "$role" == joining ]] || die "运行中的主库必须先隔离，再重新加入"
   [[ ! -e "$FROZEN" ]] || die "存在恢复或升级冻结标记，先排查"
@@ -1485,7 +1483,9 @@ ha_join(){
   archive="$ROOT/data/previous-$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 4)"
   cp -p "$ROOT/.env" "$HA/env.before-join"
   # The cluster contains the source server's database role password.
-  sed "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$dbpass/" "$ROOT/.env" >"$HA/env.new"
+  { while IFS= read -r line; do
+      case "$line" in POSTGRES_PASSWORD=*) printf 'POSTGRES_PASSWORD=%s\n' "$dbpass";; *) printf '%s\n' "$line";; esac
+    done <"$ROOT/.env"; } >"$HA/env.new"
   validate_env "$HA/env.new"
   mv -- "$PGDATA" "$archive"
   if ! mv -- "$stage" "$PGDATA"; then mv -- "$archive" "$PGDATA"; die "切换数据库目录失败，已还原原目录"; fi
@@ -1551,6 +1551,7 @@ ha_promote(){
   say "必须先关闭旧主服务器的应用和数据库，或在宿主机/网络层可靠隔离旧主机。仅域名不可访问不能证明旧主已停。"
   confirm "确认旧主已隔离，且已接受异步复制可能存在的少量数据丢失"
   ha_set_role promoting
+  ha_container_no_restart
   ha_stop_app
   if [[ "$rec" == t ]]; then
     ha_psql -At -c 'SELECT pg_promote(true,60);' | grep -Fxq t || die "提升未确认成功，请重新检查数据库状态"
@@ -1560,9 +1561,11 @@ ha_promote(){
   ha_install_hba "$HA_PEER"
   ha_set_role primary
   ha_override primary
+  dc up -d db
+  waitdb
   ha_app_start
   say "备用机已提升为主机，请将原域名/NPM 上游切换到本机"
-  say "旧主机恢复后只能隔离并重新加入，不允许直接启动为主机"
+  say "旧主机恢复后只能隔离并重新加入，不允许直接启动为主机；保留外部隔离直至重新加入完成"
 }
 ha_detach(){
   managed
@@ -1595,7 +1598,7 @@ ha_start(){
   role=$(ha_role)
   case "$role" in
     single) if [[ -e "$FROZEN" ]]; then activate; else dc up -d; health; fi;;
-    primary) [[ ! -e "$FROZEN" ]] || die "存在冻结标记"; dc up -d db; waitdb; ha_app_start;;
+    primary) [[ ! -e "$FROZEN" ]] || die "存在冻结标记"; confirm "确认另一台服务器没有被提升为主库，且本机仍是唯一可写主库"; dc up -d db; waitdb; ha_app_start;;
     standby) ha_stop_app; dc up -d db; waitdb; [[ "$(ha_recovery)" == t ]] || { dc stop db; die "备用库角色异常，已停止"; }; say "备用数据库已启动，应用保持停止";;
     *) die "当前节点已隔离或切换未完成，禁止直接启动";;
   esac
@@ -1835,7 +1838,7 @@ case "$cmd" in
   logs) need; dc logs --tail=150;;
   admin-manage|admin-password) ha_writer; admin_manage;;
   backup) ha_writer; backup;;
-  scheduled) if [[ -e "$FROZEN" || "$(ha_role)" != single && "$(ha_role)" != primary ]]; then say "冻结或备用节点跳过定时备份"; else backup; fi;;
+  scheduled) if [[ -e "$FROZEN" || "$(ha_role)" != single && "$(ha_role)" != primary ]]; then say "冻结或备用节点跳过定时备份"; else ha_writer; backup; fi;;
   sync) ha_writer; sync_remote;;
   remote-config) ha_writer; if ! command -v rclone >/dev/null 2>&1; then apt-get update; apt-get install -y --no-install-recommends rclone; fi; remote_config;;
   remote-list) rcl lsf "$(remote_value)";;
