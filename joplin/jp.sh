@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Joplin Manager v1.0.14 - Debian/Ubuntu, single-node disaster recovery
+# Joplin Manager v1.1.0 - Debian/Ubuntu, single-node disaster recovery
 set -Eeuo pipefail
 umask 077
 ROOT=/opt/joplin
@@ -15,12 +15,16 @@ REMOTE=$STATE/remote
 RC=$STATE/rclone.conf
 FROZEN=$STATE/frozen
 TIMER_STATE=$STATE/timer.conf
+HA=$STATE/ha
+HA_ROLE=$HA/role
+HA_OVERRIDE=$HA/compose.yaml
+PGDATA=$ROOT/data/postgres
 UNIT_DIR=$STATE/systemd
 UNIT_LINK_DIR=/etc/systemd/system
 TMP=
 TEST_CONTAINER=
 RESTORE_STAGE=
-VERSION=1.0.14
+VERSION=1.1.0
 die(){ echo "[错误] $*" >&2; exit 1; }
 say(){ echo "[提示] $*"; }
 cleanup(){
@@ -40,7 +44,14 @@ confirm(){
   ask "请选择 [1/0]："
   [[ "$REPLY" == 1 || "$REPLY" == YES || "$REPLY" == 确认 ]] || die "已取消"
 }
-dc(){ env -u APP_IMAGE -u PG_IMAGE -u APP_BASE_URL -u BIND_IP -u HOST_PORT -u POSTGRES_PASSWORD -u DEFAULT_ADMIN_PASSWORD docker compose --project-name joplin-managed --project-directory "$ROOT" --env-file "$ROOT/.env" -f "$ROOT/compose.yaml" "$@"; }
+dc(){
+  local -a files=(-f "$ROOT/compose.yaml")
+  if [[ -e "$HA_OVERRIDE" ]]; then
+    [[ -f "$HA_OVERRIDE" && ! -L "$HA_OVERRIDE" ]] || die "双机配置异常"
+    files+=(-f "$HA_OVERRIDE")
+  fi
+  env -u APP_IMAGE -u PG_IMAGE -u APP_BASE_URL -u BIND_IP -u HOST_PORT -u POSTGRES_PASSWORD -u DEFAULT_ADMIN_PASSWORD docker compose --project-name joplin-managed --project-directory "$ROOT" --env-file "$ROOT/.env" "${files[@]}" "$@"
+}
 val(){ sed -n "s/^$1=//p" "$ROOT/.env"; }
 need(){ [[ -f "$ROOT/.env" && -f "$ROOT/compose.yaml" ]] || die "尚未安装或恢复"; }
 prepare_dirs(){
@@ -1207,6 +1218,399 @@ SQL
   say "无需重启容器；如修改了登录凭据，请使用新账号或密码重新登录。"
 }
 
+# PostgreSQL 16 physical streaming replication. Manual fencing is mandatory:
+# two nodes alone cannot safely distinguish a partition from a dead primary.
+ha_role(){
+  if [[ ! -e "$HA_ROLE" && ! -L "$HA_ROLE" ]]; then printf '%s\n' single; return; fi
+  [[ -f "$HA_ROLE" && ! -L "$HA_ROLE" ]] || die "双机角色文件异常"
+  local role
+  role=$(cat "$HA_ROLE")
+  case "$role" in primary|standby|fenced|joining|promoting) printf '%s\n' "$role";; *) die "未知双机角色";; esac
+}
+ha_dir(){
+  [[ ! -L "$HA" ]] || die "双机配置目录异常"
+  mkdir -p "$HA"; chmod 700 "$HA"
+}
+ha_save(){
+  local file=$1 value=$2 tmp
+  ha_dir
+  tmp=$(mktemp "$HA/.new.XXXXXXXX")
+  printf '%s\n' "$value" >"$tmp"
+  chmod 600 "$tmp"
+  mv -f -- "$tmp" "$HA/$file"
+}
+ha_set_role(){ ha_save role "$1"; }
+ha_private_ip(){
+  python3 - "$1" <<'PY'
+import ipaddress,sys
+try:
+    a=ipaddress.IPv4Address(sys.argv[1])
+except ValueError:
+    raise SystemExit(1)
+nets=("100.64.0.0/10","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")
+raise SystemExit(0 if any(a in ipaddress.ip_network(n) for n in nets) else 1)
+PY
+}
+ha_port(){
+  [[ "$1" =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1024 && 10#$1 <= 65535 ))
+}
+ha_psql(){ dc exec -T db psql -X -v ON_ERROR_STOP=1 -U joplin -d joplin "$@"; }
+ha_recovery(){ ha_psql -At -c 'SELECT pg_is_in_recovery();'; }
+ha_writer(){
+  local role
+  role=$(ha_role)
+  [[ "$role" == single || "$role" == primary ]] || die "当前为备用或隔离节点，禁止执行写入操作"
+  if [[ "$role" == primary ]]; then
+    [[ "$(ha_recovery)" == f ]] || die "当前数据库不是可写主库"
+  fi
+}
+ha_single(){
+  [[ "$(ha_role)" == single ]] || die "双机模式下禁止此操作；请先完成主备切换或安全解除双机配置"
+}
+ha_inputs(){
+  local default_local='' default_peer='' default_port=15432
+  [[ ! -f "$HA/local-ip" ]] || default_local=$(cat "$HA/local-ip")
+  [[ ! -f "$HA/peer-ip" ]] || default_peer=$(cat "$HA/peer-ip")
+  [[ ! -f "$HA/port" ]] || default_port=$(cat "$HA/port")
+  ask "本机 Tailscale 或专用内网 IPv4 [${default_local:-必填}]："
+  HA_LOCAL=${REPLY:-$default_local}
+  ha_private_ip "$HA_LOCAL" || die "只允许 Tailscale 或私有 IPv4 地址"
+  ip -4 -o addr show | awk '{split($4,a,"/");print a[1]}' | grep -Fxq "$HA_LOCAL" || die "本机没有此 IP，请先连接 Tailscale 或内网"
+  ask "对端服务器内网 IPv4 [${default_peer:-必填}]："
+  HA_PEER=${REPLY:-$default_peer}
+  ha_private_ip "$HA_PEER" && [[ "$HA_LOCAL" != "$HA_PEER" ]] || die "对端 IP 无效"
+  ask "两台服务器统一复制端口 [$default_port]："
+  HA_PORT=${REPLY:-$default_port}
+  ha_port "$HA_PORT" || die "端口无效"
+  HA_PORT=$((10#$HA_PORT))
+  [[ "$HA_PORT" != "$(val HOST_PORT)" ]] || die "复制端口不能与 Joplin 端口相同"
+}
+ha_save_inputs(){
+  ha_save local-ip "$HA_LOCAL"
+  ha_save peer-ip "$HA_PEER"
+  ha_save port "$HA_PORT"
+}
+ha_load_inputs(){
+  [[ -f "$HA/local-ip" && -f "$HA/peer-ip" && -f "$HA/port" ]] || die "缺少双机连接配置"
+  HA_LOCAL=$(cat "$HA/local-ip"); HA_PEER=$(cat "$HA/peer-ip"); HA_PORT=$(cat "$HA/port")
+  ha_private_ip "$HA_LOCAL" && ha_private_ip "$HA_PEER" && [[ "$HA_LOCAL" != "$HA_PEER" ]] && ha_port "$HA_PORT" || die "双机连接配置无效"
+}
+ha_override(){
+  local role=$1 tmp restart=unless-stopped
+  ha_load_inputs
+  [[ "$role" != fenced && "$role" != joining && "$role" != promoting ]] || restart=no
+  tmp=$(mktemp "$HA/.compose.XXXXXXXX")
+  cat >"$tmp" <<YAML
+services:
+  db:
+    restart: "$restart"
+    ports:
+      - "$HA_LOCAL:$HA_PORT:5432"
+  app:
+    restart: "no"
+YAML
+  chmod 600 "$tmp"
+  mv -f -- "$tmp" "$HA_OVERRIDE"
+}
+ha_container_no_restart(){
+  local id
+  for svc in app db; do
+    id=$(dc ps -a -q "$svc")
+    [[ -z "$id" ]] || docker update --restart=no "$id" >/dev/null
+  done
+}
+ha_stop_app(){
+  dc stop -t 120 app
+  local id
+  id=$(dc ps -a -q app)
+  [[ -z "$id" ]] || docker update --restart=no "$id" >/dev/null
+  dc rm -f app >/dev/null
+}
+ha_app_start(){
+  [[ "$(ha_role)" == primary && "$(ha_recovery)" == f ]] || die "只有可写主库允许启动应用"
+  dc up -d app
+  health
+  # Primary application alone may restart automatically. Standby has no app.
+  local id
+  id=$(dc ps -q app)
+  [[ -n "$id" ]] || die "应用启动失败"
+  docker update --restart=unless-stopped "$id" >/dev/null
+}
+ha_hba(){
+  # Restrict replication to the configured peer. Docker application traffic
+  # is on the directly attached bridge; external peers cannot log into SQL.
+  local peer=$1
+  ha_private_ip "$peer" || die "对端 IP 无效"
+  cat <<EOF
+local all all trust
+host all all 127.0.0.1/32 scram-sha-256
+host all all ::1/128 scram-sha-256
+host replication jp_replica $peer/32 scram-sha-256
+host replication all 0.0.0.0/0 reject
+host replication all ::/0 reject
+host all all $peer/32 reject
+host all all samenet scram-sha-256
+host all all 0.0.0.0/0 reject
+host all all ::/0 reject
+EOF
+}
+ha_install_hba(){
+  ha_hba "$1" | dc exec -T -u postgres db sh -ec '
+    umask 077
+    if [ ! -e "$PGDATA/pg_hba.conf.jp-original" ]; then cp "$PGDATA/pg_hba.conf" "$PGDATA/pg_hba.conf.jp-original"; fi
+    cat >"$PGDATA/pg_hba.conf.jp-new"
+    mv "$PGDATA/pg_hba.conf.jp-new" "$PGDATA/pg_hba.conf"
+  '
+  ha_psql -At -c 'SELECT pg_reload_conf();' >/dev/null
+  [[ "$(ha_psql -At -c 'SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL;')" == 0 ]] || die "数据库访问规则异常"
+}
+ha_status(){
+  local role
+  role=$(ha_role)
+  case "$role" in
+    single) say "当前角色：单机"; return;;
+    primary) say "当前角色：主服务器";;
+    standby) say "当前角色：备用服务器";;
+    fenced) say "当前角色：已隔离，禁止启动";;
+    joining|promoting) say "当前角色：切换或初始化未完成，禁止普通启动";;
+  esac
+  if [[ -f "$HA/local-ip" && -f "$HA/peer-ip" && -f "$HA/port" ]]; then
+    ha_load_inputs
+    say "本机：$HA_LOCAL；对端：$HA_PEER；复制端口：$HA_PORT"
+  fi
+  local rec
+  if ! rec=$(timeout 8 docker compose --project-name joplin-managed --project-directory "$ROOT" --env-file "$ROOT/.env" -f "$ROOT/compose.yaml" exec -T db psql -X -U joplin -d joplin -At -c 'SELECT pg_is_in_recovery();' 2>/dev/null); then
+    say "数据库未运行或暂时不可访问"; return
+  fi
+  if [[ "$rec" == f ]]; then
+    ha_psql -c 'SELECT application_name AS "备用节点",client_addr AS "来源地址",state AS "复制状态",sync_state AS "同步方式",pg_wal_lsn_diff(pg_current_wal_lsn(),replay_lsn) AS "待回放字节",replay_lsn AS "回放位置" FROM pg_stat_replication;'
+    ha_psql -c 'SELECT pg_current_wal_flush_lsn() AS "主库已落盘位置";'
+  else
+    ha_psql -c 'SELECT status AS "接收状态",sender_host AS "主库地址",written_lsn AS "接收位置",flushed_lsn AS "落盘位置",latest_end_lsn AS "主库报告位置" FROM pg_stat_wal_receiver;'
+    ha_psql -c 'SELECT pg_last_wal_replay_lsn() AS "回放位置",pg_wal_lsn_diff(pg_last_wal_receive_lsn(),pg_last_wal_replay_lsn()) AS "本地待回放字节",pg_last_xact_replay_timestamp() AS "最近回放事务时间";'
+  fi
+}
+ha_primary(){
+  managed
+  local role pass
+  role=$(ha_role)
+  [[ "$role" == single || "$role" == primary ]] || die "隔离或备用节点不能直接配置成主库"
+  [[ ! -e "$FROZEN" && "$(ha_recovery)" == f ]] || die "请先恢复正常可写数据库"
+  cmp -s "$ROOT/compose.yaml" <(compose_text) || die "请先执行更新部署参数，使用标准 Compose"
+  ha_inputs
+  say "首次配置将短暂停止应用并重建数据库容器，不删除数据"
+  confirm "确认配置主库；数据库复制端口仅绑定本机内网地址"
+  ha_dir
+  pass=$(openssl rand -hex 24)
+  ha_stop_app
+  ha_install_hba "$HA_PEER"
+  # Only the replication login can stream WAL from the peer.
+  {
+    printf "\\\\set pw '%s'\n" "$pass"
+    cat <<'SQL'
+SELECT 'CREATE ROLE jp_replica WITH LOGIN REPLICATION' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='jp_replica') \gexec
+SET password_encryption='scram-sha-256';
+ALTER ROLE jp_replica WITH LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'pw';
+ALTER SYSTEM SET wal_level='replica';
+ALTER SYSTEM SET max_wal_senders='10';
+ALTER SYSTEM SET wal_keep_size='1024MB';
+ALTER SYSTEM SET synchronous_standby_names='';
+SQL
+  } | ha_psql -q >/dev/null
+  ha_save_inputs
+  ha_save replication-password "$pass"
+  ha_set_role primary
+  ha_override primary
+  dc up -d db
+  waitdb
+  [[ "$(ha_recovery)" == f ]] || die "数据库角色异常，未启动应用"
+  ha_app_start
+  say "主服务器配置完成。备用服务器初始化时使用相同镜像、数据库密码和复制密码。"
+  say "应用镜像：$(val APP_IMAGE)"
+  say "数据库镜像：$(val PG_IMAGE)"
+  say "复制账号：jp_replica"
+  say "复制密码保存于 $HA/replication-password"
+  say "数据库连接密码位于 $ROOT/.env 的 POSTGRES_PASSWORD；请通过安全渠道传递。"
+}
+ha_join(){
+  managed
+  local role pass dbpass source_app source_pg image stage archive uid gid
+  role=$(ha_role)
+  [[ "$role" == single || "$role" == standby || "$role" == fenced || "$role" == joining ]] || die "运行中的主库必须先隔离，再重新加入"
+  [[ ! -e "$FROZEN" ]] || die "存在恢复或升级冻结标记，先排查"
+  cmp -s "$ROOT/compose.yaml" <(compose_text) || die "请使用标准部署配置"
+  [[ -d "$PGDATA" && ! -L "$PGDATA" && -f "$PGDATA/PG_VERSION" ]] || die "本机数据库目录不存在；请先按单机部署完成"
+  [[ "$(cat "$PGDATA/PG_VERSION")" == 16 ]] || die "只支持 PostgreSQL 16"
+  ha_inputs
+  ask "请输入主服务器显示的应用镜像（含 sha256 摘要）："; source_app=$REPLY
+  ask "请输入主服务器显示的数据库镜像（含 sha256 摘要）："; source_pg=$REPLY
+  [[ "$source_app" == "$(val APP_IMAGE)" && "$source_pg" == "$(val PG_IMAGE)" ]] || die "主备镜像不一致，请先统一版本"
+  read -r -s -p '请输入主服务器复制密码：' pass; printf '\n'
+  [[ "$pass" =~ ^[0-9a-f]{48}$ ]] || die "复制密码格式无效"
+  read -r -s -p '请输入主服务器数据库连接密码（不是网页密码）：' dbpass; printf '\n'
+  [[ "$dbpass" =~ ^[0-9a-f]{48}$ ]] || die "数据库连接密码格式无效"
+  say "备用机将使用主库数据重新初始化；原数据库会另存至 $ROOT/data/previous-*，不会自动删除"
+  confirm "确认本机允许停止写入并替换为主库副本；请确认原数据库无需要合并的独立笔记"
+  ha_save_inputs
+  ha_set_role joining
+  ha_container_no_restart
+  ha_stop_app
+  dc stop -t 120 db
+  ha_override joining
+  image=$(val PG_IMAGE)
+  uid=$(stat -c %u "$PGDATA"); gid=$(stat -c %g "$PGDATA")
+  [[ "$uid" != 0 ]] || die "数据库目录所有者异常"
+  stage=$(mktemp -d "$ROOT/data/.ha-seed.XXXXXXXX")
+  chown "$uid:$gid" "$stage"; chmod 700 "$stage"
+  say "正在从主服务器获取一致的数据库基线，失败时保留原数据库"
+  # Use a temporary private pgpass file inside the helper container, never put
+  # the password in the process command line or a Docker environment setting.
+  if ! printf '%s\n' "$pass" | docker run --rm -i --network host --user "$uid:$gid" --entrypoint sh -v "$stage:/seed" "$image" -ec '
+    umask 077
+    IFS= read -r pw
+    printf "%s:%s:replication:jp_replica:%s\n" "$1" "$2" "$pw" > /tmp/jp-pgpass
+    PGPASSFILE=/tmp/jp-pgpass PGCONNECT_TIMEOUT=10 pg_basebackup -h "$1" -p "$2" -U jp_replica -D /seed -X stream -w --checkpoint=fast
+    pg_verifybackup /seed
+  ' sh "$HA_PEER" "$HA_PORT"; then
+    say "初始化失败；原数据库仍在 $PGDATA，临时副本保留在 $stage，本机保持隔离"
+    exit 1
+  fi
+  [[ "$(cat "$stage/PG_VERSION")" == 16 && ! -L "$stage/postgresql.auto.conf" ]] || die "复制基线不符合预期"
+  # Replication configuration is appended only after verifying the manifest.
+  printf "\nprimary_conninfo = 'host=%s port=%s user=jp_replica password=%s application_name=jp_standby connect_timeout=10'\nprimary_slot_name = ''\n" "$HA_PEER" "$HA_PORT" "$pass" >>"$stage/postgresql.auto.conf"
+  touch "$stage/standby.signal"
+  ha_hba "$HA_PEER" >"$stage/pg_hba.conf"
+  chown "$uid:$gid" "$stage/standby.signal" "$stage/postgresql.auto.conf" "$stage/pg_hba.conf"
+  chmod 600 "$stage/standby.signal" "$stage/postgresql.auto.conf" "$stage/pg_hba.conf"
+  archive="$ROOT/data/previous-$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 4)"
+  cp -p "$ROOT/.env" "$HA/env.before-join"
+  # The cluster contains the source server's database role password.
+  sed "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$dbpass/" "$ROOT/.env" >"$HA/env.new"
+  validate_env "$HA/env.new"
+  mv -- "$PGDATA" "$archive"
+  if ! mv -- "$stage" "$PGDATA"; then mv -- "$archive" "$PGDATA"; die "切换数据库目录失败，已还原原目录"; fi
+  mv -- "$HA/env.new" "$ROOT/.env"
+  chmod 600 "$ROOT/.env"
+  ha_save replication-password "$pass"
+  unset pass dbpass
+  ha_override standby
+  dc up -d db
+  waitdb
+  [[ "$(ha_recovery)" == t ]] || { dc stop db; die "数据库不是备用状态，已停止"; }
+  local i connected=0
+  for ((i=0;i<30;i++)); do
+    if [[ "$(ha_psql -At -c "SELECT count(*) FROM pg_stat_wal_receiver WHERE status='streaming';")" == 1 ]]; then connected=1; break; fi
+    sleep 2
+  done
+  [[ "$connected" == 1 ]] || die "备用数据库尚未成功连接主库；应用保持停止，检查网络及日志"
+  # Validate the copied application database credential over TCP.
+  dc exec -T db sh -ec 'PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U joplin -d joplin -At -c "SELECT 1" >/dev/null'
+  ha_set_role standby
+  say "备用服务器已进入实时复制，Joplin 应用保持停止"
+  say "原数据库保留于 $archive；确认复制和切换正常后再自行清理"
+  ha_status
+}
+ha_fence(){
+  managed
+  local role id
+  role=$(ha_role)
+  [[ "$role" == primary || "$role" == fenced ]] || die "只有主服务器需要执行隔离"
+  confirm "停止本机 Joplin 和 PostgreSQL，禁止自动启动；用于计划切换或安全隔离"
+  ha_set_role fenced
+  ha_container_no_restart
+  ha_stop_app
+  local lsn='' i remaining
+  if [[ "$(ha_recovery 2>/dev/null || true)" == f ]]; then
+    ha_psql -c 'CHECKPOINT;' >/dev/null
+    lsn=$(ha_psql -At -c 'SELECT pg_current_wal_flush_lsn();')
+    ha_save fence-lsn "$lsn"
+    for ((i=0;i<30;i++)); do
+      remaining=$(ha_psql -At -v "target=$lsn" <<'SQL'
+SELECT count(*) FROM pg_stat_replication WHERE state='streaming' AND replay_lsn >= :'target'::pg_lsn;
+SQL
+)
+      [[ "$remaining" != 0 ]] && break
+      sleep 2
+    done
+    say "切换参考位置：$lsn；备用机提升前请核对回放位置"
+    [[ "${remaining:-0}" != 0 ]] || say "警告：未确认备用机已追平，可能丢失尚未复制的数据"
+  fi
+  dc stop -t 120 db
+  ha_override fenced
+  say "本机已隔离；应用与数据库停止且禁止自动重启"
+}
+ha_promote(){
+  managed
+  local role rec i
+  role=$(ha_role)
+  [[ "$role" == standby || "$role" == promoting ]] || die "仅备用节点可以提升"
+  [[ ! -e "$FROZEN" ]] || die "存在冻结标记"
+  rec=$(ha_recovery)
+  [[ "$rec" == t || ( "$role" == promoting && "$rec" == f ) ]] || die "数据库角色异常"
+  ha_status
+  say "必须先关闭旧主服务器的应用和数据库，或在宿主机/网络层可靠隔离旧主机。仅域名不可访问不能证明旧主已停。"
+  confirm "确认旧主已隔离，且已接受异步复制可能存在的少量数据丢失"
+  ha_set_role promoting
+  ha_stop_app
+  if [[ "$rec" == t ]]; then
+    ha_psql -At -c 'SELECT pg_promote(true,60);' | grep -Fxq t || die "提升未确认成功，请重新检查数据库状态"
+  fi
+  [[ "$(ha_recovery)" == f ]] || die "数据库仍处于恢复模式"
+  ha_load_inputs
+  ha_install_hba "$HA_PEER"
+  ha_set_role primary
+  ha_override primary
+  ha_app_start
+  say "备用机已提升为主机，请将原域名/NPM 上游切换到本机"
+  say "旧主机恢复后只能隔离并重新加入，不允许直接启动为主机"
+}
+ha_detach(){
+  managed
+  local role
+  role=$(ha_role)
+  [[ "$role" == primary ]] || die "仅当前可写主机可解除双机配置；备用机先保持隔离"
+  [[ "$(ha_recovery)" == f ]] || die "数据库不是主库"
+  [[ "$(ha_psql -At -c 'SELECT count(*) FROM pg_stat_replication;')" == 0 ]] || die "仍有备用机连接，请先停止备用机复制"
+  confirm "确认另一台服务器已停止并隔离；解除本机双机配置会短暂停止服务"
+  ha_stop_app
+  ha_psql -c 'ALTER ROLE jp_replica NOLOGIN;' >/dev/null
+  dc exec -T -u postgres db sh -ec '
+    test -f "$PGDATA/pg_hba.conf.jp-original"
+    cp "$PGDATA/pg_hba.conf.jp-original" "$PGDATA/pg_hba.conf"
+  '
+  ha_psql -c 'SELECT pg_reload_conf();' >/dev/null
+  dc stop -t 120 db
+  rm -f -- "$HA_OVERRIDE"
+  dc up -d db
+  waitdb
+  [[ "$(ha_recovery)" == f ]] || die "解除后数据库角色异常"
+  rm -f -- "$HA_ROLE" "$HA/replication-password" "$HA/local-ip" "$HA/peer-ip" "$HA/port" "$HA/fence-lsn"
+  dc up -d app
+  health
+  say "已解除双机模式，本机恢复单机运行"
+}
+ha_start(){
+  managed
+  local role
+  role=$(ha_role)
+  case "$role" in
+    single) if [[ -e "$FROZEN" ]]; then activate; else dc up -d; health; fi;;
+    primary) [[ ! -e "$FROZEN" ]] || die "存在冻结标记"; dc up -d db; waitdb; ha_app_start;;
+    standby) ha_stop_app; dc up -d db; waitdb; [[ "$(ha_recovery)" == t ]] || { dc stop db; die "备用库角色异常，已停止"; }; say "备用数据库已启动，应用保持停止";;
+    *) die "当前节点已隔离或切换未完成，禁止直接启动";;
+  esac
+}
+ha_menu(){
+  ha_status
+  printf '\n  1  配置主服务器\n  2  配置备用服务器 / 旧主重新加入\n  3  查看复制状态及延迟\n  4  隔离当前主服务器（计划切换第一步）\n  5  提升备用服务器（计划或故障切换）\n  6  停止备用服务器复制\n  7  解除当前主服务器的双机配置\n  0  返回\n'
+  ask '请选择 [1-7/0]：'
+  case "$REPLY" in
+    1) ha_primary;; 2) ha_join;; 3) ha_status;; 4) ha_fence;; 5) ha_promote;;
+    6) [[ "$(ha_role)" == standby ]] || die "仅备用服务器支持此操作"; confirm "停止备用数据库，主库不受影响"; ha_stop_app; dc stop -t 120 db; say "已停止备用复制，选择主菜单启动服务即可继续";;
+    7) ha_detach;; 0|'') return 0;; *) die "无效选项";;
+  esac
+}
+
 helptext(){
 cat <<'HELP'
 jp install                      检查 Docker 环境、安装 PG16 与 Joplin
@@ -1228,6 +1632,8 @@ jp timer hourly|daily / timer-off  自动备份管理
 jp verify/test/restore FILE OLD_KEY  仅兼容旧版加密备份
 jp setup                         检查 Docker/Compose，补齐备份工具依赖
 jp migrate-layout                自动迁移旧配置并恢复定时任务
+jp ha                            双机同步管理
+jp ha-status                     查看双机角色和复制状态
 jp uninstall                     卸载 Joplin/PG16，可选彻底清理本地数据，保留 jp
 jp help                          显示命令
 HELP
@@ -1298,6 +1704,7 @@ ui_overview(){
   printf '  备份保留   最新一份（验证成功后清理）\n'
   printf '  异地备份   %s\n' "$remote_state"
   printf '  备份格式   普通压缩包（无需私钥）\n'
+  case "$(ha_role)" in single) printf '  双机角色   单机\n';; primary) printf '  双机角色   主服务器\n';; standby) printf '  双机角色   备用服务器\n';; *) printf '  双机角色   已隔离 / 切换未完成\n';; esac
   mapfile -t files < <(backup_files "$BACK")
   if (( ${#files[@]} > 0 )); then
     latest=${files[${#files[@]}-1]}
@@ -1344,7 +1751,7 @@ ui_render(){
   ui_section '系统维护'
   ui_pair 13 '更新 Joplin' 14 '更新 PostgreSQL 16'
   ui_pair 15 管理员账号管理 16 更新部署参数
-  ui_option 17 卸载程序
+  ui_pair 17 卸载程序 18 双机同步管理
   printf '\n'
   ui_rule
   ui_option 00 退出管理
@@ -1367,14 +1774,14 @@ menu(){
   while true; do
     ui_init
     ui_render
-    printf '  %s请选择操作 [00-17]：%s' "$UI_BOLD$UI_CYAN" "$UI_RESET"
+    printf '  %s请选择操作 [00-18]：%s' "$UI_BOLD$UI_CYAN" "$UI_RESET"
     read -r REPLY || return 0
     cmd= arg= rc=0
     case "$REPLY" in
       01|1) cmd=install;; 02|2) cmd=status;; 03|3) cmd=start;; 04|4) cmd=stop;; 05|5) cmd=logs;;
       06|6) cmd=backup;; 07|7) cmd=restore-menu;; 08|8) cmd=timer-menu;; 09|9) cmd=remote-config;;
       10) cmd=remote-list;; 11) cmd=sync;; 12) cmd=local-list;;
-      13) cmd=update-app;; 14) cmd=update-db;; 15) cmd=admin-manage;; 16) cmd=upgrade-layout;; 17) cmd=uninstall;;
+      13) cmd=update-app;; 14) cmd=update-db;; 15) cmd=admin-manage;; 16) cmd=upgrade-layout;; 17) cmd=uninstall;; 18) cmd=ha;;
       00|0|q|Q) return 0;;
       *) printf '  %s无效选项，请重新输入。%s\n' "$UI_YELLOW" "$UI_RESET"; read -r -p '  按回车返回菜单…' REPLY || return 0; continue;;
     esac
@@ -1421,32 +1828,34 @@ fi
 case "$cmd" in
   setup) setup;;
   migrate-layout) say "持久化配置和数据目录检查完成：$ROOT";;
-  install) install_app;;
+  install) ha_single; install_app;;
   status) status;;
-  start) managed; if [[ -e "$FROZEN" ]]; then activate; else dc up -d; health; fi;;
+  start) ha_start;;
   stop) need; dc stop;;
   logs) need; dc logs --tail=150;;
-  admin-manage|admin-password) admin_manage;;
-  backup) backup;;
-  scheduled) if [[ -e "$FROZEN" ]]; then say "冻结期间跳过定时备份"; else backup; fi;;
-  sync) sync_remote;;
-  remote-config) if ! command -v rclone >/dev/null 2>&1; then apt-get update; apt-get install -y --no-install-recommends rclone; fi; remote_config;;
+  admin-manage|admin-password) ha_writer; admin_manage;;
+  backup) ha_writer; backup;;
+  scheduled) if [[ -e "$FROZEN" || "$(ha_role)" != single && "$(ha_role)" != primary ]]; then say "冻结或备用节点跳过定时备份"; else backup; fi;;
+  sync) ha_writer; sync_remote;;
+  remote-config) ha_writer; if ! command -v rclone >/dev/null 2>&1; then apt-get update; apt-get install -y --no-install-recommends rclone; fi; remote_config;;
   remote-list) rcl lsf "$(remote_value)";;
   download) download "$@";;
   verify) [[ $# -ge 1 ]] || die "缺少文件"; unpack "$@";;
   test) [[ $# -ge 1 ]] || die "缺少文件"; test_restore "$@";;
-  freeze) freeze;;
-  restore) restore "$@";;
-  restore-menu) restore_menu;;
-  activate) activate;;
-  update-app) update_app;;
-  update-db) update_db;;
-  upgrade-layout) upgrade_layout;;
-  uninstall) uninstall_app;;
-  prune) prune_local "$@";;
+  freeze) ha_single; freeze;;
+  restore) ha_single; restore "$@";;
+  restore-menu) ha_single; restore_menu;;
+  activate) ha_single; activate;;
+  update-app) ha_single; update_app;;
+  update-db) ha_single; update_db;;
+  upgrade-layout) ha_single; upgrade_layout;;
+  uninstall) ha_single; uninstall_app;;
+  prune) ha_writer; prune_local "$@";;
   timer) need; timer "${1:-hourly}";;
   timer-off) timer_off;;
   local-list) ui_init; ui_local_files;;
+  ha) ha_menu;;
+  ha-status) ha_status;;
   help|-h|--help) helptext;;
   *) helptext; die "未知命令";;
 esac
