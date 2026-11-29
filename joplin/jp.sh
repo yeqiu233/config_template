@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Joplin Manager v1.0.13 - Debian/Ubuntu, single-node disaster recovery
+# Joplin Manager v1.0.14 - Debian/Ubuntu, single-node disaster recovery
 set -Eeuo pipefail
 umask 077
 ROOT=/opt/joplin
@@ -20,7 +20,7 @@ UNIT_LINK_DIR=/etc/systemd/system
 TMP=
 TEST_CONTAINER=
 RESTORE_STAGE=
-VERSION=1.0.13
+VERSION=1.0.14
 die(){ echo "[错误] $*" >&2; exit 1; }
 say(){ echo "[提示] $*"; }
 cleanup(){
@@ -45,8 +45,9 @@ val(){ sed -n "s/^$1=//p" "$ROOT/.env"; }
 need(){ [[ -f "$ROOT/.env" && -f "$ROOT/compose.yaml" ]] || die "尚未安装或恢复"; }
 prepare_dirs(){
   [[ ! -L "$ROOT" && ! -L "$BACK" && ! -L "$KEYDIR" && ! -L "$STATE" ]] || die "拒绝使用符号链接目录"
-  mkdir -p "$BACK" "$KEYDIR" "$STATE"
-  chmod 700 "$ROOT" "$BACK" "$KEYDIR" "$STATE"
+  mkdir -p "$BACK" "$STATE"
+  chmod 700 "$ROOT" "$BACK" "$STATE"
+  if [[ -d "$KEYDIR" ]]; then chmod 700 "$KEYDIR"; fi
 }
 fresh_target(){
   [[ ! -e "$FROZEN" && ! -L "$ROOT" ]] || die "已有冻结标记或非标准目录；拒绝覆盖"
@@ -99,7 +100,7 @@ copy_legacy(){
       while IFS= read -r -d '' f; do
         case "$(basename "$f")" in
           operation.lock) continue;;
-          identity.txt) target=$KEY;;
+          identity.txt) target=$KEY; mkdir -p "$KEYDIR"; chmod 700 "$KEYDIR";;
           *) target="$STATE/$(basename "$f")";;
         esac
         [[ ! -L "$f" && -f "$f" && ! -L "$target" ]] || die "旧配置含非普通文件，请先核查：$f"
@@ -141,7 +142,7 @@ setup(){
   say "Docker 和 Compose V2 检查通过，不安装、不升级、不重启 Docker"
   local -a missing=()
   local pkg
-  for pkg in ca-certificates curl openssl age rclone python3 util-linux; do
+  for pkg in ca-certificates curl openssl rclone python3 util-linux; do
     if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -qx 'install ok installed'; then
       missing+=("$pkg")
     fi
@@ -151,24 +152,6 @@ setup(){
     apt-get install -y --no-install-recommends "${missing[@]}"
   fi
   docker compose version
-}
-keygen(){
-  prepare_dirs
-  if [[ ! -f "$KEY" ]]; then
-    age-keygen -o "$KEY"
-    chmod 600 "$KEY"
-    say "必须将 $KEY 私钥另存至独立设备或密码管理器；丢失私钥无法恢复。不要上传 GitHub 或与备份放在一起。"
-  fi
-}
-keyimport(){
-  [[ $# == 1 && -f "$1" ]] || die "用法 jp key-import /path/identity.txt"
-  age-keygen -y "$1" >/dev/null
-  prepare_dirs
-  if [[ -f "$KEY" ]]; then
-    cmp -s "$1" "$KEY" || die "已有不同私钥；不覆盖。恢复可传入指定私钥，或先安全归档现有私钥"
-  else
-    install -m 600 "$1" "$KEY"
-  fi
 }
 compose_text(){
 cat <<'YAML'
@@ -349,7 +332,7 @@ timer_register(){
   fi
   cat >"$UNIT_DIR/joplin-backup.service" <<'UNIT'
 [Unit]
-Description=Joplin 加密数据库备份
+Description=Joplin 数据库备份
 After=docker.service network-online.target
 [Service]
 Type=oneshot
@@ -422,10 +405,9 @@ install_app(){
   fresh_target
   setup
   fresh_containers
-  if [[ -d "$BACK" && -n $(find "$BACK" -maxdepth 1 -name 'joplin-*.tar.gz.age' -print -quit) ]]; then
+  if [[ -d "$BACK" && -n $(find "$BACK" -maxdepth 1 -type f \( -name 'joplin-*.tar.gz' -o -name 'joplin-*.tar.gz.age' \) -print -quit) ]]; then
     die "发现已有备份；请使用 jp restore 恢复，避免误初始化"
   fi
-  keygen
   local base ip port tag app pg
   ask "请输入访问域名（如 joplin.example.com，自动使用 HTTPS）: "
   base=$(normalize_base_url "$REPLY")
@@ -456,7 +438,7 @@ ENV
   dc up -d app
   health
   say "安装完成。管理员 admin@localhost；初始密码 admin（仅首次；登录后立即修改并创建普通同步用户）"
-  say "请立即配置 HTTPS、异地备份与私钥离线保管。"
+  say "请立即配置 HTTPS、异地备份；普通备份包含敏感数据，请妥善保管。"
   rm -rf "$TMP"; TMP=
   backup
   timer hourly
@@ -562,7 +544,16 @@ upload(){
 }
 # Retention: keep one complete, verified snapshot per dedicated backup location.
 # Never delete unrelated files, keys, database files, or other remote directories.
-backup_name(){ [[ "$1" =~ ^joplin-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.tar\.gz\.age$ ]]; }
+backup_name(){ [[ "$1" =~ ^joplin-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.tar\.gz(\.age)?$ ]]; }
+plain_backup_name(){ backup_name "$1" && [[ "$1" == *.tar.gz ]]; }
+backup_files(){
+  local dir=$1 f
+  [[ -d "$dir" ]] || return 0
+  while IFS= read -r f; do
+    [[ -f "$f" && ! -L "$f" ]] && backup_name "$(basename "$f")" && printf '%s\n' "$f"
+  done < <(find "$dir" -maxdepth 1 -type f \( -name 'joplin-*.tar.gz' -o -name 'joplin-*.tar.gz.age' \) -print | LC_ALL=C sort)
+  return 0
+}
 latest_local(){
   local f name newest=
   [[ -d "$BACK" ]] || return 1
@@ -571,18 +562,18 @@ latest_local(){
     f="$BACK/$name"
     [[ -f "$f" && ! -L "$f" ]] || continue
     newest=$f
-  done < <(find "$BACK" -maxdepth 1 -type f -name 'joplin-*.tar.gz.age' -printf '%f\n' | LC_ALL=C sort)
+  done < <(backup_files "$BACK" | sed 's|.*/||')
   [[ -n "$newest" ]] || return 1
   printf '%s\n' "$newest"
 }
 check_local_retention(){
   local keep=$1 name f dir
   name=$(basename "$keep")
-  backup_name "$name" || die "非法备份文件名"
+  plain_backup_name "$name" || die "请先生成新版普通备份；旧加密备份不会用于清理"
   [[ -f "$keep" && ! -L "$keep" && "$keep" == "$BACK/$name" ]] || die "当前备份不存在或不在备份目录"
   local -a dirs=("$BACK")
   for dir in "${dirs[@]}"; do
-    for f in "$dir"/joplin-*.tar.gz.age; do
+    for f in "$dir"/joplin-*.tar.gz "$dir"/joplin-*.tar.gz.age; do
       [[ -f "$f" && ! -L "$f" ]] || continue
       local old
       old=$(basename "$f")
@@ -598,7 +589,7 @@ prune_local_except(){
   local -a dirs=("$BACK")
   check_local_retention "$keep"
   for dir in "${dirs[@]}"; do
-    for f in "$dir"/joplin-*.tar.gz.age; do
+    for f in "$dir"/joplin-*.tar.gz "$dir"/joplin-*.tar.gz.age; do
       [[ "$f" != "$keep" && -f "$f" && ! -L "$f" ]] || continue
       name=$(basename "$f")
       backup_name "$name" || continue
@@ -645,30 +636,39 @@ prune_remote_except(){
   [[ $seen == 1 ]] || die "异地清理后未发现最新备份；保留本地备份"
   say "异地仅保留最新备份：$current（已清理 $count 份）"
 }
+# A legacy key is retired only after a fresh verified ordinary backup and
+# successful retention of the configured remote (if any).
+retire_legacy_key(){
+  local f
+  [[ -f "$KEY" && ! -L "$KEY" ]] || return 0
+  for f in "$BACK"/joplin-*.tar.gz.age; do
+    [[ ! -e "$f" && ! -L "$f" ]] || return 0
+  done
+  rm -- "$KEY"
+  rmdir -- "$KEYDIR" 2>/dev/null || true
+  say "已清理旧版备份私钥；此前另存的旧加密备份将无法使用此私钥恢复"
+}
+verify_archive(){
+  (
+    TMP=
+    unpack "$@"
+  )
+}
 sync_remote(){
   local f r name
   r=$(remote_value)
   if [[ $# -gt 0 ]]; then f=$1; else f=$(latest_local) || { say "尚无本地备份，未执行异地清理"; return 0; }; fi
   check_local_retention "$f"
-  [[ -f "$KEY" ]] || die "缺少原始解密私钥，拒绝清理旧备份"
-  if [[ $# -eq 0 ]]; then
-    unpack "$f" "$KEY"
-    rm -rf -- "$TMP"; TMP=
-  else
-    age -d -i "$KEY" "$f" >/dev/null || die "当前备份解密验证失败，旧备份保留"
-  fi
+  verify_archive "$f"
   name=$(basename "$f")
   remote_retention_list "$r" "$name" >/dev/null || die "异地保留检查失败，旧备份保留"
-  # Always re-read and hash the retained snapshot, even if uploaded previously.
   ( upload "$f" ) || die "新备份上传或回读校验失败，旧备份保留；下次备份或 jp sync 重试"
   prune_remote_except "$r" "$name"
   prune_local_except "$f"
 }
 backup(){
   managed
-  [[ -f "$KEY" ]] || die "缺少 age 私钥，禁止自动生成不同密钥"
-  local recipient name out
-  recipient=$(age-keygen -y "$KEY")
+  local name out
   temp
   dc exec -T db pg_dump -U joplin -d joplin -Fc --no-owner --no-acl >"$TMP/database.dump"
   [[ -s "$TMP/database.dump" ]] || die "空数据库备份"
@@ -677,37 +677,48 @@ backup(){
   cp "$ROOT/compose.yaml" "$TMP/compose.yaml"
   printf 'format=1\nmanager=%s\npg_major=16\ncreated_utc=%s\n' "$VERSION" "$(date -u +%FT%TZ)" >"$TMP/manifest"
   (cd "$TMP"; sha256sum .env compose.yaml database.dump manifest >SHA256SUMS)
-  name="joplin-$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 4).tar.gz.age"
+  name="joplin-$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 4).tar.gz"
   out="$BACK/$name"
-  tar -C "$TMP" -czf - .env compose.yaml database.dump manifest SHA256SUMS | age -r "$recipient" -o "$TMP/encrypted"
-  age -d -i "$KEY" "$TMP/encrypted" >/dev/null
-  mv "$TMP/encrypted" "$out"
+  tar -C "$TMP" -czf "$TMP/$name" .env compose.yaml database.dump manifest SHA256SUMS
+  chmod 600 "$TMP/$name"
+  verify_archive "$TMP/$name"
+  mv "$TMP/$name" "$out"
   sync -f "$out"
   rm -rf "$TMP"; TMP=
-  say "本地备份成功：$out"
+  say "本地普通压缩备份成功：$out"
   if [[ -s "$REMOTE" ]]; then
     sync_remote "$out"
   else
     prune_local_except "$out"
     say "警告：未配置异地备份，服务器失联时本地备份可能无法访问"
   fi
+  retire_legacy_key
 }
 unpack(){
-  [[ $# == 2 && -f "$1" && -f "$2" ]] || die "需要备份文件和 age 私钥"
+  [[ $# -ge 1 && $# -le 2 && -f "$1" && ! -L "$1" ]] || die "请提供有效备份文件"
+  local archive=$1 legacy_key=${2:-$KEY}
   temp
-  age -d -i "$2" -o "$TMP/archive.tar.gz" "$1"
-  python3 - "$TMP" <<'PY'
+  case "$archive" in
+    *.tar.gz.age)
+      [[ -f "$legacy_key" ]] || die "这是旧版加密备份，必须使用当时的私钥；新版普通备份无需私钥"
+      command -v age >/dev/null 2>&1 || die "恢复旧版加密备份需要 age，请先执行 apt-get install -y age"
+      age -d -i "$legacy_key" -o "$TMP/archive.tar.gz" "$archive"
+      archive="$TMP/archive.tar.gz";;
+    *.tar.gz) ;;
+    *) die "不支持的备份文件格式";;
+  esac
+  python3 - "$TMP" "$archive" <<'PY'
 import sys,tarfile,shutil,os
 from pathlib import Path
 d=Path(sys.argv[1]); allowed={".env","compose.yaml","database.dump","manifest","SHA256SUMS"}
-with tarfile.open(d/"archive.tar.gz","r:gz") as t:
+with tarfile.open(sys.argv[2],"r:gz") as t:
     seen=set()
     for m in t:
-        if m.name not in allowed or m.name in seen or not m.isfile(): raise SystemExit("Unsafe archive")
+        if m.name not in allowed or m.name in seen or not m.isfile(): raise SystemExit("备份归档包含非法文件")
         seen.add(m.name)
         with t.extractfile(m) as src, open(d/m.name,"xb") as dst: shutil.copyfileobj(src,dst)
         os.chmod(d/m.name,0o600)
-    if seen!=allowed: raise SystemExit("Incomplete archive")
+    if seen!=allowed: raise SystemExit("备份归档不完整")
 PY
   # Recompute expected checksums rather than accepting paths supplied by an archive.
   (cd "$TMP"; sha256sum .env compose.yaml database.dump manifest >computed; cmp -s SHA256SUMS computed)
@@ -715,10 +726,10 @@ PY
   grep -qx 'pg_major=16' "$TMP/manifest"
   validate_env "$TMP/.env"
   known_compose "$TMP/compose.yaml" || die "未知 Compose 模板"
-  say "加密认证、归档结构、配置与 SHA256 校验通过"
+  say "归档结构、配置与 SHA256 校验通过"
 }
 test_restore(){
-  unpack "$1" "${2:-$KEY}"
+  unpack "$@"
   local img i ready=0
   img=$(sed -n 's/^PG_IMAGE=//p' "$TMP/.env")
   docker image inspect "$img" >/dev/null 2>&1 || docker pull "$img"
@@ -735,10 +746,10 @@ test_restore(){
 }
 restore(){
   fresh_target
-  [[ $# -ge 1 ]] || die "用法 jp restore FILE [KEY]"
+  [[ $# -ge 1 ]] || die "用法 jp restore 备份文件"
   setup
   fresh_containers
-  unpack "$1" "${2:-$KEY}"
+  unpack "$@"
   local base ip port
   ask "恢复后访问域名 [回车保留原地址，输入新域名自动使用 HTTPS]: "
   base=$(normalize_base_url "${REPLY:-$(sed -n 's/^APP_BASE_URL=//p' "$TMP/.env")}")
@@ -754,7 +765,6 @@ d.update(zip(("APP_BASE_URL","BIND_IP","HOST_PORT"),sys.argv[2:]))
 p.write_text("".join(k+"="+v+"\n" for k,v in d.items()))
 PY
   validate_env "$TMP/.env"
-  keyimport "${2:-$KEY}"
   confirm "确认恢复此备份到空服务器；客户端已暂停同步，旧服务器不再接收写入"
   prepare_dirs
   touch "$FROZEN"
@@ -828,12 +838,12 @@ restore_menu(){
     0|'') return 0;;
     *) die "无效选项";;
   esac
-  if [[ ! -f "$KEY" ]]; then
-    ask "请输入旧服务器解密私钥的完整路径（回车取消）："
+  if [[ "$file" == *.tar.gz.age && ! -f "$KEY" ]]; then
+    ask "仅旧版加密备份需要原私钥，请输入路径（回车取消）："
     [[ -n "$REPLY" ]] || return 0
     identity=$REPLY
   fi
-  restore "$file" "$identity"
+  if [[ "$file" == *.tar.gz.age ]]; then restore "$file" "$identity"; else restore "$file"; fi
 }
 freeze(){
   managed
@@ -901,8 +911,7 @@ prune_local(){
   local f
   f=$(latest_local) || die "没有可保留的本地备份"
   check_local_retention "$f"
-  [[ -f "$KEY" ]] || die "缺少解密私钥"
-  unpack "$f" "$KEY"
+  unpack "$f"
   rm -rf -- "$TMP"; TMP=
   confirm "仅保留最新完整备份；若配置异地备份，校验上传后同时清理异地旧备份"
   if [[ -s "$REMOTE" ]]; then sync_remote "$f"; else prune_local_except "$f"; fi
@@ -942,7 +951,7 @@ upgrade_layout(){
   say "部署参数更新完成：joplin-server / PostgreSQL16 / joplin-network / 0.0.0.0:$port；请更新 NPM 上游端口"
 }
 download(){
-  [[ $# == 1 && "$1" =~ ^joplin-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.tar\.gz\.age$ ]] || die "用法 jp download 备份文件名"
+  [[ $# == 1 ]] && backup_name "$1" || die "用法 jp download 备份文件名"
   local r f
   prepare_dirs
   r=$(remote_value); f="$BACK/$1"
@@ -1020,25 +1029,18 @@ for c in json.load(sys.stdin):
   printf '\n%s\n' '========== Joplin 卸载 =========='
   printf '%s\n' '将删除：Joplin 与 PostgreSQL 容器、数据库数据、部署配置、定时备份任务和专用网络。'
   printf '%s\n' '保留：/usr/local/bin/jp、Docker / Compose、其他容器、WebDAV 远端备份及 NPM 配置。'
-  printf '%s\n' '  1  卸载服务，保留本地备份、解密私钥（推荐）' '  2  完全清理本地数据、备份、私钥和管理配置' '  0  取消'
+  printf '%s\n' '  1  卸载服务，保留本地备份（推荐）' '  2  完全清理本地数据、备份和管理配置' '  0  取消'
   ask "请选择 [1/2/0]："; mode=$REPLY
   case "$mode" in
     1) confirm "数据库和服务将被永久删除；确认已有可恢复备份，或无需这些数据";;
     2)
       say "完全清理将永久删除本地所有笔记数据库、备份、解密私钥、WebDAV 凭据及旧版备份。"
-      say "WebDAV 加密备份如果没有独立保存的私钥，将无法恢复。"
-      printf '\n  请确认已独立保存可恢复的备份和私钥，或明确不再需要数据。\n  999  确认彻底删除（不可恢复）\n  0    取消操作（默认）\n'
+      say "新版普通备份无需私钥；旧版加密备份仍须原私钥。"
+      printf '\n  请确认已独立保存可恢复的备份，或明确不再需要数据。\n  999  确认彻底删除（不可恢复）\n  0    取消操作（默认）\n'
       ask "请选择 [999/0]："
       [[ "$REPLY" == 999 || "$REPLY" == '彻底删除' || "$REPLY" == 'DELETE JOPLIN' ]] || die "已取消";;
     *) say "已取消"; return 0;;
   esac
-  if [[ "$mode" == 1 ]]; then
-    copy_legacy
-    if [[ -f "$LEGACY_KEY" && ! -f "$KEY" ]]; then
-      prepare_dirs
-      install -m 600 "$LEGACY_KEY" "$KEY"
-    fi
-  fi
   # Freeze first; operation.lock remains held throughout. Stop scheduled starts.
   touch "$FROZEN"
   if [[ -e /etc/systemd/system/joplin-backup.timer ]] || systemctl is-active --quiet joplin-backup.timer; then
@@ -1071,7 +1073,7 @@ for c in json.load(sys.stdin):
     fi
     # Keep the legacy key if it differs; do not destroy access to old backup files.
     find "$STATE" -mindepth 1 -maxdepth 1 ! -name operation.lock -exec rm -rf --one-file-system -- {} +
-    say "已保留本地备份及解密私钥；恢复时重新配置 WebDAV。"
+    say "已保留本地备份及尚未转换的旧版私钥；恢复时重新配置 WebDAV。"
     if [[ -d "$LEGACY_BACK" ]]; then say "旧版备份目录保留：$LEGACY_BACK"; fi
   else
     find "$ROOT" -mindepth 1 -maxdepth 1 ! -name config -exec rm -rf --one-file-system -- {} +
@@ -1089,7 +1091,7 @@ status(){
   systemctl list-timers joplin-backup.timer --all --no-pager || true
   df -h "$ROOT" 2>/dev/null || df -h "$STATE"
   if [[ -s "$REMOTE" ]]; then say "异地：$(remote_value)"; else say "异地：未配置"; fi
-  ls -lt "$BACK"/joplin-*.tar.gz.age 2>/dev/null | head -n 10 || true
+  backup_files "$BACK" | tail -n 10
 }
 # Recover existing administrator credentials; never create or replace a user ID.
 admin_manage(){
@@ -1207,20 +1209,20 @@ cat <<'HELP'
 jp install                      检查 Docker 环境、安装 PG16 与 Joplin
 jp status / start / stop / logs   状态、启动、停止、日志
 jp admin-manage                  查看管理员、修改登录账号/密码/昵称
-jp backup / sync                 本地加密备份、重试异地上传
+jp backup / sync                 本地普通备份、重试异地上传
 jp remote-config / remote-list   配置 rclone 异地存储、列出文件
 jp download NAME                 下载指定异地备份
-jp verify FILE [KEY]             验证归档与校验和
-jp test FILE [KEY]               独立临时 PG 实际导入演练
+jp verify FILE             验证归档与校验和
+jp test FILE               独立临时 PG 实际导入演练
 jp freeze                        可选高级命令：停止应用并备份
-jp restore FILE [KEY]            新服务器空目录恢复、自动启动及备份
+jp restore FILE            新服务器空目录恢复、自动启动及备份
 jp restore-menu                  交互式一键恢复（本地 / WebDAV）
 jp activate                      兼容旧版冻结实例及故障恢复（高级命令）
 jp update-app / update-db        先备份再升级 Joplin / PG16 小版本
 jp upgrade-layout                旧版容器名、网络名、监听地址及端口迁移（保留数据库与账号）
 jp prune                         校验最新备份后，仅保留一份（本地及已配置异地）
 jp timer hourly|daily / timer-off  自动备份管理
-jp key-import KEY                导入原始 age 私钥（不覆盖）
+jp verify FILE OLD_KEY          仅兼容旧版加密备份
 jp setup                         检查 Docker/Compose，补齐备份工具依赖
 jp migrate-layout                自动迁移旧配置并恢复定时任务
 jp uninstall                     卸载 Joplin/PG16，可选彻底清理本地数据，保留 jp
@@ -1257,7 +1259,7 @@ ui_state(){
   esac
 }
 ui_overview(){
-  local app=missing db=missing rows svc st timer_state=unknown cycle= remote_state key_state latest= last= uploaded=
+  local app=missing db=missing rows svc st timer_state=unknown cycle= remote_state latest= last= uploaded=
   local -a files=()
   if command -v docker >/dev/null 2>&1 && rows=$(timeout 3 docker ps -a --filter label=com.docker.compose.project=joplin-managed --format '{{.Label "com.docker.compose.service"}}|{{.State}}' 2>/dev/null); then
     while IFS='|' read -r svc st; do
@@ -1289,14 +1291,11 @@ ui_overview(){
     *) timer_state="${UI_DIM}状态未知$UI_RESET";;
   esac
   if [[ -s "$REMOTE" ]]; then remote_state="${UI_GREEN}已配置$UI_RESET"; else remote_state="${UI_YELLOW}未配置$UI_RESET"; fi
-  if [[ -f "$KEY" || -f "$LEGACY_KEY" ]]; then key_state="${UI_GREEN}已存在$UI_RESET"; else key_state="${UI_YELLOW}未找到$UI_RESET"; fi
   printf '  自动备份   %s\n' "$timer_state"
   printf '  备份保留   最新一份（验证成功后清理）\n'
-  printf '  异地备份   %s    解密私钥  %s\n' "$remote_state" "$key_state"
-  shopt -s nullglob
-  files=("$BACK"/joplin-*.tar.gz.age)
-  if (( ${#files[@]} == 0 )); then files=("$LEGACY_BACK"/joplin-*.tar.gz.age); fi
-  shopt -u nullglob
+  printf '  异地备份   %s\n' "$remote_state"
+  printf '  备份格式   普通压缩包（无需私钥）\n'
+  mapfile -t files < <(backup_files "$BACK")
   if (( ${#files[@]} > 0 )); then
     latest=${files[${#files[@]}-1]}
     last=$(stat -c '%y' "$latest" 2>/dev/null) || last=未知
@@ -1338,7 +1337,7 @@ ui_render(){
   ui_pair 06 立即备份 07 一键恢复备份
   ui_pair 08 自动备份管理 09 WebDAV配置
   ui_pair 10 查看异地备份 11 重试异地上传
-  ui_option 12 解密私钥管理
+  ui_option 12 查看本地备份
   ui_section '系统维护'
   ui_pair 13 '更新 Joplin' 14 '更新 PostgreSQL 16'
   ui_pair 15 管理员账号管理 16 更新部署参数
@@ -1351,9 +1350,7 @@ ui_render(){
 ui_local_files(){
   local f i=0
   local -a files=()
-  shopt -s nullglob
-  files=("$BACK"/joplin-*.tar.gz.age)
-  shopt -u nullglob
+  mapfile -t files < <(backup_files "$BACK")
   if (( ${#files[@]} == 0 )); then return 0; fi
   printf '\n  %s最近本地备份（最多显示 6 份）%s\n' "$UI_CYAN" "$UI_RESET"
   for ((i=${#files[@]}-1;i>=0 && i>=${#files[@]}-6;i--)); do
@@ -1373,7 +1370,7 @@ menu(){
     case "$REPLY" in
       01|1) cmd=install;; 02|2) cmd=status;; 03|3) cmd=start;; 04|4) cmd=stop;; 05|5) cmd=logs;;
       06|6) cmd=backup;; 07|7) cmd=restore-menu;; 08|8) cmd=timer-menu;; 09|9) cmd=remote-config;;
-      10) cmd=remote-list;; 11) cmd=sync;; 12) cmd=key-menu;;
+      10) cmd=remote-list;; 11) cmd=sync;; 12) cmd=local-list;;
       13) cmd=update-app;; 14) cmd=update-db;; 15) cmd=admin-manage;; 16) cmd=upgrade-layout;; 17) cmd=uninstall;;
       00|0|q|Q) return 0;;
       *) printf '  %s无效选项，请重新输入。%s\n' "$UI_YELLOW" "$UI_RESET"; read -r -p '  按回车返回菜单…' REPLY || return 0; continue;;
@@ -1387,25 +1384,6 @@ menu(){
           1) "$SELF" timer hourly || rc=$?;;
           2) "$SELF" timer daily || rc=$?;;
           3) "$SELF" timer-off || rc=$?;;
-          *) continue;;
-        esac;;
-      key-menu)
-        printf '  1  查看私钥保存位置\n  2  导入解密私钥\n  0  返回\n'
-        ask "请选择 [1/2/0]："
-        case "$REPLY" in
-          1)
-            if [[ -f "$KEY" ]]; then
-              say "私钥路径：$KEY"
-              say "请通过安全渠道将私钥另存至独立设备，不要与加密备份一起上传"
-            elif [[ -f "$LEGACY_KEY" ]]; then
-              say "旧版私钥路径：$LEGACY_KEY；请独立安全保存"
-            else
-              say "尚无私钥；可选择导入旧服务器私钥"
-            fi;;
-          2)
-            ask "解密私钥完整路径（回车取消）："
-            [[ -n "$REPLY" ]] || continue
-            "$SELF" key-import "$REPLY" || rc=$?;;
           *) continue;;
         esac;;
       *) "$SELF" "$cmd" || rc=$?;;
@@ -1452,7 +1430,7 @@ case "$cmd" in
   remote-config) if ! command -v rclone >/dev/null 2>&1; then apt-get update; apt-get install -y --no-install-recommends rclone; fi; remote_config;;
   remote-list) rcl lsf "$(remote_value)";;
   download) download "$@";;
-  verify) [[ $# -ge 1 ]] || die "缺少文件"; unpack "$1" "${2:-$KEY}";;
+  verify) [[ $# -ge 1 ]] || die "缺少文件"; unpack "$@";;
   test) [[ $# -ge 1 ]] || die "缺少文件"; test_restore "$@";;
   freeze) freeze;;
   restore) restore "$@";;
@@ -1465,7 +1443,7 @@ case "$cmd" in
   prune) prune_local "$@";;
   timer) need; timer "${1:-hourly}";;
   timer-off) timer_off;;
-  key-import) if ! command -v age-keygen >/dev/null 2>&1; then apt-get update; apt-get install -y --no-install-recommends age; fi; keyimport "$@";;
+  local-list) ui_init; ui_local_files;;
   help|-h|--help) helptext;;
   *) helptext; die "未知命令";;
 esac
