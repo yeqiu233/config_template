@@ -1397,7 +1397,7 @@ ha_primary(){
   cmp -s "$ROOT/compose.yaml" <(compose_text) || die "请先执行更新部署参数，使用标准 Compose"
   ha_inputs
   say "配置将短暂停止应用并重建数据库容器，不删除数据；重新配置会更换复制密码，备用机需重新加入"
-  confirm "确认配置主库；数据库复制端口仅绑定本机内网地址"
+  confirm "确认本机是唯一可写主库，且另一台服务器未被提升；数据库复制端口仅绑定本机内网地址"
   ha_dir
   pass=$(openssl rand -hex 24)
   ha_stop_app
@@ -1541,7 +1541,7 @@ SQL
 }
 ha_promote(){
   managed
-  local role rec i
+  local role rec mode target
   role=$(ha_role)
   [[ "$role" == standby || "$role" == promoting ]] || die "仅备用节点可以提升"
   [[ ! -e "$FROZEN" ]] || die "存在冻结标记"
@@ -1549,6 +1549,25 @@ ha_promote(){
   [[ "$rec" == t || ( "$role" == promoting && "$rec" == f ) ]] || die "数据库角色异常"
   ha_status
   say "必须先关闭旧主服务器的应用和数据库，或在宿主机/网络层可靠隔离旧主机。仅域名不可访问不能证明旧主已停。"
+  if [[ "$rec" == t ]]; then
+    [[ "$(ha_psql -At -c 'SELECT count(*) FROM pg_stat_wal_receiver;')" == 0 ]] || die "仍连接旧主数据库，请先隔离旧主并等待复制连接断开"
+    printf '\n  1  计划切换（核对旧主输出的切换参考位置）\n  2  故障切换（旧主不可访问，可能丢失未复制事务）\n  0  返回\n'
+    ask '请选择 [1/2/0]：'
+    mode=$REPLY
+    case "$mode" in
+      1)
+        ask '输入旧主隔离时显示的切换参考位置（例如 0/1234ABCD）：'
+        target=$REPLY
+        [[ "$target" =~ ^[0-9A-Fa-f]{1,8}/[0-9A-Fa-f]{1,8}$ ]] || die "位置格式不正确"
+        [[ "$(ha_psql -At -v "target=$target" <<'SQL'
+SELECT COALESCE(pg_last_wal_replay_lsn() >= :'target'::pg_lsn,false);
+SQL
+)" == t ]] || die "备用库尚未回放到目标位置，禁止计划切换";;
+      2) say "异步复制无法保证零数据丢失，请核实旧主已在宿主机或网络层隔离";;
+      0|'') return 0;;
+      *) die "无效选项";;
+    esac
+  fi
   confirm "确认旧主已隔离，且已接受异步复制可能存在的少量数据丢失"
   ha_set_role promoting
   ha_container_no_restart
@@ -1597,7 +1616,7 @@ ha_start(){
   local role
   role=$(ha_role)
   case "$role" in
-    single) if [[ -e "$FROZEN" ]]; then activate; else dc up -d; health; fi;;
+    single) [[ ! -e "$HA_OVERRIDE" ]] || die "存在未完成的双机配置，请先排查"; if [[ -e "$FROZEN" ]]; then activate; else dc up -d; health; fi;;
     primary) [[ ! -e "$FROZEN" ]] || die "存在冻结标记"; confirm "确认另一台服务器没有被提升为主库，且本机仍是唯一可写主库"; dc up -d db; waitdb; ha_app_start;;
     standby) ha_stop_app; dc up -d db; waitdb; [[ "$(ha_recovery)" == t ]] || { dc stop db; die "备用库角色异常，已停止"; }; say "备用数据库已启动，应用保持停止";;
     *) die "当前节点已隔离或切换未完成，禁止直接启动";;
