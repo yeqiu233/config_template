@@ -651,6 +651,7 @@ retire_legacy_key(){
 verify_archive(){
   (
     TMP=
+    trap '[[ -z "$TMP" ]] || rm -rf -- "$TMP"' EXIT
     unpack "$@"
   )
 }
@@ -665,6 +666,7 @@ sync_remote(){
   ( upload "$f" ) || die "新备份上传或回读校验失败，旧备份保留；下次备份或 jp sync 重试"
   prune_remote_except "$r" "$name"
   prune_local_except "$f"
+  retire_legacy_key
 }
 backup(){
   managed
@@ -707,6 +709,7 @@ unpack(){
     *.tar.gz) ;;
     *) die "不支持的备份文件格式";;
   esac
+  gzip -t -- "$archive" || die "压缩文件完整性校验失败"
   python3 - "$TMP" "$archive" <<'PY'
 import sys,tarfile,shutil,os
 from pathlib import Path
@@ -721,10 +724,10 @@ with tarfile.open(sys.argv[2],"r:gz") as t:
     if seen!=allowed: raise SystemExit("备份归档不完整")
 PY
   # Recompute expected checksums rather than accepting paths supplied by an archive.
-  (cd "$TMP"; sha256sum .env compose.yaml database.dump manifest >computed; cmp -s SHA256SUMS computed)
-  grep -qx 'format=1' "$TMP/manifest"
-  grep -qx 'pg_major=16' "$TMP/manifest"
-  validate_env "$TMP/.env"
+  (cd "$TMP"; sha256sum .env compose.yaml database.dump manifest >computed; cmp -s SHA256SUMS computed) || die "备份内容 SHA256 校验失败"
+  grep -qx 'format=1' "$TMP/manifest" || die "备份格式版本不受支持"
+  grep -qx 'pg_major=16' "$TMP/manifest" || die "备份数据库主版本不受支持"
+  validate_env "$TMP/.env" || die "备份环境配置无效"
   known_compose "$TMP/compose.yaml" || die "未知 Compose 模板"
   say "归档结构、配置与 SHA256 校验通过"
 }
@@ -914,7 +917,7 @@ prune_local(){
   unpack "$f"
   rm -rf -- "$TMP"; TMP=
   confirm "仅保留最新完整备份；若配置异地备份，校验上传后同时清理异地旧备份"
-  if [[ -s "$REMOTE" ]]; then sync_remote "$f"; else prune_local_except "$f"; fi
+  if [[ -s "$REMOTE" ]]; then sync_remote "$f"; else prune_local_except "$f"; retire_legacy_key; fi
 }
 upgrade_layout(){
   managed
@@ -1222,7 +1225,7 @@ jp update-app / update-db        先备份再升级 Joplin / PG16 小版本
 jp upgrade-layout                旧版容器名、网络名、监听地址及端口迁移（保留数据库与账号）
 jp prune                         校验最新备份后，仅保留一份（本地及已配置异地）
 jp timer hourly|daily / timer-off  自动备份管理
-jp verify FILE OLD_KEY          仅兼容旧版加密备份
+jp verify/test/restore FILE OLD_KEY  仅兼容旧版加密备份
 jp setup                         检查 Docker/Compose，补齐备份工具依赖
 jp migrate-layout                自动迁移旧配置并恢复定时任务
 jp uninstall                     卸载 Joplin/PG16，可选彻底清理本地数据，保留 jp
