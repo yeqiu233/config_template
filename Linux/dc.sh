@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dc 1.1.3 - LT Docker LXC public reply routing manager
+# dc 1.1.4 - LT Docker LXC public reply routing manager
 # Installation only installs this menu; it does not change network rules.
 set -u
 umask 022
@@ -12,7 +12,7 @@ U2=public-reply-v2.service
 TIMER=public-reply-v2-rollback.timer
 UNITDIR=/etc/systemd/system
 OLD_BACKUP=/var/backups/dc/v1
-VERSION=1.1.3
+VERSION=1.1.4
 
 die(){ printf '错误：%s\n' "$*" >&2; exit 1; }
 err(){ printf '错误：%s\n' "$*" >&2; return 1; }
@@ -78,8 +78,11 @@ header(){
     printf '%b\n' "\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
     printf '%b\n' "   \033[1;36mDC · Docker 公网连接回程路由管理\033[0m  v$VERSION"
     printf '%b\n' "\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
+    printf 'DC 管理脚本：%s\n' "$SELF"
     state_line 'V2 通用回程' "$V2" "$U2"
+    printf '   脚本位置：%s\n' "$V2"
     state_line 'V1 端口回程' "$V1" "$U1"
+    printf '   脚本位置：%s\n' "$V1"
     printf '默认网关：%s\n' "$(ip -4 route show default | awk 'NR==1{print $3}')"
     if running "$TIMER"; then echo 'V2 限时试运行：自动回滚待执行'; fi
     printf '%b\n' "\033[90m────────────────────────────────────────────────\033[0m"
@@ -316,6 +319,8 @@ clear_v2(){
 }
 
 detail(){
+    echo '========== 程序与服务文件位置 =========='
+    printf 'DC 管理脚本：%s\nV2 管理脚本：%s\nV2 服务文件：%s/%s\nV1 管理脚本：%s\nV1 服务文件：%s/%s\n' "$SELF" "$V2" "$UNITDIR" "$U2" "$V1" "$UNITDIR" "$U1"
     echo '========== IPv4 策略路由 =========='
     ip -4 rule show
     echo '========== V1 路由表 100 =========='
