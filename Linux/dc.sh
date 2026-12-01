@@ -1,0 +1,274 @@
+#!/usr/bin/env bash
+# dc 1.0.0 - LT Docker LXC public reply routing manager
+# Installation only installs this menu; it does not change network rules.
+set -u
+umask 022
+
+SELF=/usr/local/bin/dc
+V1=/usr/local/sbin/npm-reply-route
+V2=/usr/local/sbin/public-reply-v2
+U1=npm-reply-route.service
+U2=public-reply-v2.service
+TIMER=public-reply-v2-rollback.timer
+UNITDIR=/etc/systemd/system
+BACKUP=/var/backups/dc/v1
+VERSION=1.0.0
+
+die(){ printf '错误：%s\n' "$*" >&2; exit 1; }
+err(){ printf '错误：%s\n' "$*" >&2; return 1; }
+[[ $EUID -eq 0 ]] || die '请使用 root 运行'
+command -v systemctl >/dev/null || die '需要 systemd 环境'
+command -v ip >/dev/null || die '缺少 iproute2'
+
+install_menu(){
+    local src tmp
+    src=$(readlink -f -- "$0") || return 1
+    [[ $src == "$SELF" ]] && return 0
+    bash -n "$src" || return 1
+    if [[ -e $SELF && ! -f $SELF ]]; then
+        err "$SELF 不是普通文件"; return 1
+    fi
+    if [[ -e $SELF ]] && ! grep -qF '# dc 1.0.0 - LT Docker LXC public reply routing manager' "$SELF" &&
+       ! grep -qE '^# dc [0-9.]+ - LT Docker LXC public reply routing manager$' "$SELF"; then
+        err "$SELF 已被其他程序使用，拒绝覆盖"; return 1
+    fi
+    tmp=$(mktemp /usr/local/bin/.dc.XXXXXX) || return 1
+    if ! install -m 0755 "$src" "$tmp" || ! mv -fT "$tmp" "$SELF"; then
+        rm -f "$tmp"; return 1
+    fi
+    echo "管理菜单已安装：$SELF（输入 dc 即可进入）"
+}
+
+have(){
+    [[ -x "$1" && -f "$UNITDIR/$2" ]]
+}
+running(){ systemctl is-active --quiet "$1"; }
+enabled(){ systemctl is-enabled --quiet "$1"; }
+confirm(){
+    local answer
+    read -r -p "$1 [y/N]：" answer || return 1
+    [[ $answer == y || $answer == Y || $answer == yes || $answer == YES ]]
+}
+pause(){ read -r -p '按回车返回菜单...' _ || true; }
+check_v2(){
+    running "$U2" &&
+    ip -4 rule show | grep -Eq '^9996:.*fwmark 0x40000000/0x40000000.*lookup main' &&
+    ip -4 rule show | grep -Eq '^9997:.*fwmark 0x40000000/0x40000000.*lookup 101' &&
+    ip -4 route show table 101 2>/dev/null | grep -qF 'default via 192.168.100.1 dev eth0' &&
+    nft list table ip lt_public_reply_v2 >/dev/null 2>&1
+}
+check_v1(){
+    running "$U1" &&
+    ip -4 rule show | grep -Eq '^10000:.*from 192\.168\.100\.11(/32)? .*ipproto tcp sport 443 lookup 100' &&
+    ip -4 route show table 100 2>/dev/null | grep -qF 'default via 192.168.100.1 dev eth0'
+}
+state_line(){
+    local label=$1 path=$2 unit=$3 run='未运行' boot='未开启' inst='未安装'
+    if have "$path" "$unit"; then
+        inst='已安装'
+        running "$unit" && run='运行中'
+        enabled "$unit" && boot='已开启'
+    elif [[ -e $path || -e $UNITDIR/$unit ]]; then
+        inst='安装不完整'
+    fi
+    printf '%s：%s | %s | 开机自启：%s\n' "$label" "$inst" "$run" "$boot"
+}
+header(){
+    [[ -t 1 && -n $TERM ]] && clear 2>/dev/null || true
+    echo '=========================================='
+    echo " Docker 公网回程路由管理  DC v$VERSION"
+    echo '=========================================='
+    state_line V2 "$V2" "$U2"
+    state_line V1 "$V1" "$U1"
+    if [[ -f $BACKUP/npm-reply-route && -f $BACKUP/$U1 ]]; then
+        echo 'V1 备份：可恢复'
+    else
+        echo 'V1 备份：无'
+    fi
+    if running "$TIMER"; then echo 'V2 限时试运行：自动回滚待执行'; fi
+    printf '当前默认路由：'
+    ip -4 route show default
+    echo '------------------------------------------'
+}
+start_v2(){
+    have "$V2" "$U2" || { err 'V2 尚未安装或安装不完整'; return 1; }
+    systemctl start "$U2" || return 1
+    if ! check_v2; then err 'V2 规则检查失败，请查看详细状态'; return 1; fi
+    if running "$TIMER"; then
+        echo '当前仍为限时试运行；需要保留请确认试运行或开启自启。'
+    fi
+    echo 'V2 已启动；V1 及原有自启设置未修改。'
+}
+stop_v2(){
+    have "$V2" "$U2" || { err 'V2 未安装'; return 1; }
+    if ! check_v1; then
+        echo '警告：V1 未验证为运行状态，停止 V2 后公网服务可能无法访问。'
+    fi
+    confirm '确认停止 V2（保留原有开机自启设置）？' || return 0
+    systemctl stop "$TIMER" 2>/dev/null || true
+    systemctl stop "$U2" || return 1
+    echo 'V2 已停止。'
+    enabled "$U2" && echo '注意：V2 开机自启仍开启，重启后会重新运行。'
+    return 0
+}
+autostart_v2(){
+    local choice
+    have "$V2" "$U2" || { err 'V2 未安装'; return 1; }
+    echo '1. 开启 V2 开机自启（同时启动并确认 V2）'
+    echo '2. 关闭 V2 开机自启（不停止当前运行）'
+    echo '0. 返回'
+    read -r -p '请选择：' choice || return 1
+    case "$choice" in
+        1) start_v2 && "$V2" commit && echo 'V2 开机自启已开启。';;
+        2) systemctl disable "$U2" && echo 'V2 开机自启已关闭，当前运行状态不变。';;
+        0) return 0;;
+        *) err '无效选项';;
+    esac
+}
+trial_v2(){
+    have "$V2" "$U2" || { err 'V2 未安装'; return 1; }
+    if ! check_v1; then
+        echo '注意：V1 未运行，试运行自动回滚后可能没有公网回程保护。'
+        confirm '是否继续？' || return 0
+    fi
+    "$V2" trial
+}
+commit_v2(){
+    check_v2 || { err 'V2 未运行或规则不完整'; return 1; }
+    confirm '确认公网、内网及 Docker 服务均正常并取消自动回滚？' || return 0
+    "$V2" commit
+}
+takeover(){
+    have "$V2" "$U2" || { err 'V2 未安装'; return 1; }
+    start_v2 || return 1
+    echo '请实际验证 V2 公网服务、内网、Docker 网络均正常。'
+    echo 'V1 同时运行时，单凭 NPM 443 正常不能证明 V2 已接管。'
+    confirm '确认由 V2 接管并停用 V1（保留 V1 文件）？' || return 0
+    "$V2" commit || return 1
+    check_v2 || { err 'V2 检查失败，保留 V1'; return 1; }
+    if have "$V1" "$U1"; then
+        systemctl disable --now "$U1" || return 1
+        "$V1" stop || return 1
+    elif [[ -e $V1 || -e $UNITDIR/$U1 ]]; then
+        err 'V1 安装不完整，无法安全停用'; return 1
+    fi
+    check_v2 || { err '接管后检查失败，请执行恢复 V1'; return 1; }
+    echo 'V2 已接管；V1 已停用或未安装。请再次实际验证服务。'
+}
+backup_v1(){
+    have "$V1" "$U1" || { err 'V1 安装不完整，不能备份'; return 1; }
+    install -d -m 0700 "$BACKUP" || return 1
+    install -m 0700 "$V1" "$BACKUP/npm-reply-route" || return 1
+    install -m 0600 "$UNITDIR/$U1" "$BACKUP/$U1" || return 1
+    cmp -s "$V1" "$BACKUP/npm-reply-route" &&
+    cmp -s "$UNITDIR/$U1" "$BACKUP/$U1"
+}
+restore_files_v1(){
+    have "$V1" "$U1" && return 0
+    [[ ! -e $V1 && ! -e $UNITDIR/$U1 ]] ||
+        { err 'V1 安装不完整，拒绝覆盖现有文件'; return 1; }
+    [[ -f $BACKUP/npm-reply-route && -f $BACKUP/$U1 ]] ||
+        { err '没有可用的 V1 备份'; return 1; }
+    bash -n "$BACKUP/npm-reply-route" || return 1
+    install -m 0755 "$BACKUP/npm-reply-route" "$V1" || return 1
+    if ! install -m 0644 "$BACKUP/$U1" "$UNITDIR/$U1"; then
+        rm -f "$V1"; return 1
+    fi
+    systemctl daemon-reload
+}
+restore_v1(){
+    confirm '确认恢复 V1、开启 V1 自启并停用 V2？（V1 仅保护 NPM 443）' || return 0
+    restore_files_v1 || return 1
+    # V1 must be working before V2 is stopped.
+    systemctl start "$U1" || return 1
+    # V1 may have been manually stopped while its oneshot unit stayed active.
+    if ! check_v1; then "$V1" start || return 1; fi
+    check_v1 || { err 'V1 路由检查失败，保留 V2'; return 1; }
+    systemctl enable "$U1" || return 1
+    if have "$V2" "$U2"; then
+        "$V2" stop || return 1
+    elif [[ -e $V2 || -e $UNITDIR/$U2 ]]; then
+        err 'V2 安装不完整，未自动停用'; return 1
+    fi
+    check_v1 || { err '恢复后 V1 检查失败'; return 1; }
+    echo '已恢复 V1，V2 已停用或未安装。V2 文件保留。'
+}
+clear_v1(){
+    have "$V1" "$U1" || { err 'V1 未安装或安装不完整'; return 1; }
+    check_v2 || { err 'V2 未通过运行检查，禁止清除 V1'; return 1; }
+    enabled "$U2" || { err '请先开启 V2 自启，再清除 V1'; return 1; }
+    if running "$TIMER"; then err 'V2 仍在试运行，请先确认'; return 1; fi
+    confirm '确认清除 V1 程序及服务？将先保存可恢复备份。' || return 0
+    backup_v1 || { err 'V1 备份失败，未执行清除'; return 1; }
+    systemctl disable --now "$U1" || return 1
+    "$V1" remove || return 1
+    if [[ -e $V1 || -e $UNITDIR/$U1 ]]; then
+        err 'V1 文件尚未清除完整'; return 1
+    fi
+    if ip -4 rule show | grep -Eq '^(9988|9989|9990|9991|9992|10000):'; then
+        err '检测到旧优先级规则仍存在，请检查，不自动删除未知规则'; return 1
+    fi
+    echo "V1 已清除，备份保存在 $BACKUP，可通过菜单恢复。"
+}
+detail(){
+    echo '========== IPv4 策略路由 =========='
+    ip -4 rule show
+    echo '========== V1 路由表 100 =========='
+    ip -4 route show table 100 2>/dev/null || true
+    echo '========== V2 路由表 101 =========='
+    ip -4 route show table 101 2>/dev/null || true
+    if have "$V2" "$U2"; then
+        echo '========== V2 连接标记 / 定时器 =========='
+        "$V2" status || true
+    fi
+    if check_v2; then echo 'V2 路由及 nftables 对象：检查通过'; else echo 'V2 路由及 nftables 对象：未通过运行检查'; fi
+    if check_v1; then echo 'V1 路由对象：检查通过'; else echo 'V1 路由对象：未通过运行检查'; fi
+}
+logs(){
+    journalctl -u "$U2" -u "$U1" -n 50 --no-pager
+}
+menu(){
+    local choice
+    while true; do
+        header
+        echo '01. 启动 V2'
+        echo '02. 停止 V2'
+        echo '03. V2 开机自启设置'
+        echo '04. V2 限时试运行（5 分钟）'
+        echo '05. 确认 V2 试运行并开启自启'
+        echo '06. V2 完全接管（停用 V1）'
+        echo '07. 一键恢复 V1（停用 V2）'
+        echo '08. 清除 V1（保留恢复备份）'
+        echo '09. 查看详细运行状态'
+        echo '10. 查看最近服务日志'
+        echo '11. 卸载 dc 管理菜单（不影响路由）'
+        echo '00. 退出'
+        echo '------------------------------------------'
+        read -r -p '请输入选项：' choice || break
+        case "$choice" in
+            1|01) start_v2;;
+            2|02) stop_v2;;
+            3|03) autostart_v2;;
+            4|04) trial_v2;;
+            5|05) commit_v2;;
+            6|06) takeover;;
+            7|07) restore_v1;;
+            8|08) clear_v1;;
+            9|09) detail;;
+            10) logs;;
+            11) if confirm '确认仅卸载 dc 菜单？'; then
+                    rm -f "$SELF" && echo 'dc 菜单已卸载，V1/V2 不受影响。'
+                    return
+                fi;;
+            0|00) return;;
+            *) echo '无效选项';;
+        esac
+        pause
+    done
+}
+case "$#:$*" in
+    0:) install_menu || die '安装失败'; menu;;
+    1:install|1:--install) install_menu || die '安装失败';;
+    1:status|1:--status) detail;;
+    *) echo '用法：dc [install|status]'; exit 1;;
+esac
