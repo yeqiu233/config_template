@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dc 1.1.1 - LT Docker LXC public reply routing manager
+# dc 1.1.2 - LT Docker LXC public reply routing manager
 # Installation only installs this menu; it does not change network rules.
 set -u
 umask 022
@@ -12,7 +12,7 @@ U2=public-reply-v2.service
 TIMER=public-reply-v2-rollback.timer
 UNITDIR=/etc/systemd/system
 OLD_BACKUP=/var/backups/dc/v1
-VERSION=1.1.1
+VERSION=1.1.2
 
 die(){ printf '错误：%s\n' "$*" >&2; exit 1; }
 err(){ printf '错误：%s\n' "$*" >&2; return 1; }
@@ -76,12 +76,12 @@ state_line(){
 header(){
     [[ -t 1 && -n $TERM ]] && clear 2>/dev/null || true
     printf '%b\n' "\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
-    printf '%b\n' "   \033[1;36mDC · 公网回程路由管理\033[0m  v$VERSION"
+    printf '%b\n' "   \033[1;36mDC · Docker 公网连接回程路由管理\033[0m  v$VERSION"
     printf '%b\n' "\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
-    state_line V2 "$V2" "$U2"
-    state_line V1 "$V1" "$U1"
+    state_line 'V2 通用回程' "$V2" "$U2"
+    state_line 'V1 端口回程' "$V1" "$U1"
     printf '默认网关：%s\n' "$(ip -4 route show default | awk 'NR==1{print $3}')"
-    if running "$TIMER"; then echo '试运行：自动回滚待执行'; fi
+    if running "$TIMER"; then echo 'V2 限时试运行：自动回滚待执行'; fi
     printf '%b\n' "\033[90m────────────────────────────────────────────────\033[0m"
 }
 start_v2(){
@@ -304,15 +304,21 @@ menu(){
     local choice
     while true; do
         header
-        printf '%b\n' '\033[1;36m V2 · 通用连接回程\033[0m'
-        echo '  01  启动 V2            02  停止 V2'
-        echo '  03  开机自启设置       04  限时试运行'
-        echo '  05  确认试运行         06  V2 完全接管'
-        printf '%b\n' '\033[1;36m V1 · NPM 端口回程\033[0m'
-        echo '  07  安装/恢复 V1       08  彻底清除 V1'
-        printf '%b\n' '\033[1;36m 系统工具\033[0m'
-        echo '  09  查看路由状态       10  查看服务日志'
-        echo '  11  卸载管理工具       00  退出菜单'
+        printf '%b\n' '\033[1;36m V2 · 通用公网连接回程路由\033[0m'
+        echo '  01. 启动 V2 公网回程路由'
+        echo '  02. 停止 V2 公网回程路由（保留自启设置）'
+        echo '  03. 设置 V2 开机自动启动'
+        echo '  04. V2 限时试运行（5 分钟自动回滚）'
+        echo '  05. 确认 V2 试运行并开启自启'
+        echo '  06. V2 完全接管公网回程（停用 V1）'
+        printf '%b\n' '\033[1;36m V1 · NPM HTTPS 端口回程路由（备用方案）\033[0m'
+        echo '  07. 一键安装或恢复 V1（停用 V2）'
+        echo '  08. 彻底清除 V1 程序及路由规则（不备份）'
+        printf '%b\n' '\033[1;36m 系统维护与诊断\033[0m'
+        echo '  09. 查看策略路由及连接标记状态'
+        echo '  10. 查看 V1 / V2 最近运行日志'
+        echo '  11. 卸载 DC 管理工具（保留路由服务）'
+        echo '  00. 退出管理菜单'
         printf '%b\n' '\033[90m────────────────────────────────────────────────\033[0m'
         read -r -p '请输入选项：' choice || break
         case "$choice" in
