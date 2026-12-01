@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dc 1.1.0 - LT Docker LXC public reply routing manager
+# dc 1.1.1 - LT Docker LXC public reply routing manager
 # Installation only installs this menu; it does not change network rules.
 set -u
 umask 022
@@ -12,7 +12,7 @@ U2=public-reply-v2.service
 TIMER=public-reply-v2-rollback.timer
 UNITDIR=/etc/systemd/system
 OLD_BACKUP=/var/backups/dc/v1
-VERSION=1.1.0
+VERSION=1.1.1
 
 die(){ printf '错误：%s\n' "$*" >&2; exit 1; }
 err(){ printf '错误：%s\n' "$*" >&2; return 1; }
@@ -71,18 +71,18 @@ state_line(){
     elif [[ -e $path || -e $UNITDIR/$unit ]]; then
         inst='安装不完整'
     fi
-    printf ' %s  %s · %s · 自启%s\n' "$label" "$inst" "$run" "$boot"
+    printf ' %s  %s · %s · 开机自启%s\n' "$label" "$inst" "$run" "$boot"
 }
 header(){
     [[ -t 1 && -n $TERM ]] && clear 2>/dev/null || true
-    printf '%b\n' "\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
-    printf '%b\n' "   \033[1;36mDC · 回程助手\033[0m        v$VERSION"
-    printf '%b\n' "\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
+    printf '%b\n' "\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
+    printf '%b\n' "   \033[1;36mDC · 公网回程路由管理\033[0m  v$VERSION"
+    printf '%b\n' "\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
     state_line V2 "$V2" "$U2"
     state_line V1 "$V1" "$U1"
-    printf '网关：%s\n' "$(ip -4 route show default | awk 'NR==1{print $3}')"
+    printf '默认网关：%s\n' "$(ip -4 route show default | awk 'NR==1{print $3}')"
     if running "$TIMER"; then echo '试运行：自动回滚待执行'; fi
-    printf '%b\n' "\033[90m──────────────────────────────────\033[0m"
+    printf '%b\n' "\033[90m────────────────────────────────────────────────\033[0m"
 }
 start_v2(){
     have "$V2" "$U2" || { err 'V2 尚未安装或安装不完整'; return 1; }
@@ -304,16 +304,16 @@ menu(){
     local choice
     while true; do
         header
-        printf '%b\n' '\033[1;36m V2 · 通用回程\033[0m'
-        echo '  01  启动       02  停止'
-        echo '  03  自启       04  试运行'
-        echo '  05  确认       06  接管'
-        printf '%b\n' '\033[1;36m V1 · 端口回程\033[0m'
-        echo '  07  安装/恢复  08  彻底清除'
-        printf '%b\n' '\033[1;36m 工具\033[0m'
-        echo '  09  状态       10  日志'
-        echo '  11  卸载       00  退出'
-        printf '%b\n' '\033[90m──────────────────────────────────\033[0m'
+        printf '%b\n' '\033[1;36m V2 · 通用连接回程\033[0m'
+        echo '  01  启动 V2            02  停止 V2'
+        echo '  03  开机自启设置       04  限时试运行'
+        echo '  05  确认试运行         06  V2 完全接管'
+        printf '%b\n' '\033[1;36m V1 · NPM 端口回程\033[0m'
+        echo '  07  安装/恢复 V1       08  彻底清除 V1'
+        printf '%b\n' '\033[1;36m 系统工具\033[0m'
+        echo '  09  查看路由状态       10  查看服务日志'
+        echo '  11  卸载管理工具       00  退出菜单'
+        printf '%b\n' '\033[90m────────────────────────────────────────────────\033[0m'
         read -r -p '请输入选项：' choice || break
         case "$choice" in
             1|01) start_v2;;
