@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dc 1.1.2 - LT Docker LXC public reply routing manager
+# dc 1.1.3 - LT Docker LXC public reply routing manager
 # Installation only installs this menu; it does not change network rules.
 set -u
 umask 022
@@ -12,7 +12,7 @@ U2=public-reply-v2.service
 TIMER=public-reply-v2-rollback.timer
 UNITDIR=/etc/systemd/system
 OLD_BACKUP=/var/backups/dc/v1
-VERSION=1.1.2
+VERSION=1.1.3
 
 die(){ printf '错误：%s\n' "$*" >&2; exit 1; }
 err(){ printf '错误：%s\n' "$*" >&2; return 1; }
@@ -283,6 +283,38 @@ clear_v1(){
     rmdir "$OLD_BACKUP" /var/backups/dc 2>/dev/null || true
     echo 'V1 已彻底清除，可通过菜单重新安装。'
 }
+clear_v2(){
+    have "$V2" "$U2" || { err 'V2 未安装或安装不完整，请先检查状态'; return 1; }
+    if ! check_v1; then
+        echo '警告：V1 未运行，清除 V2 后公网映射服务可能无法访问。'
+        echo '如需保留 NPM 公网访问，可先使用菜单 07 恢复 V1。'
+    else
+        echo 'V1 已运行，但仅保护 NPM HTTPS 端口，其他公网服务仍可能受影响。'
+    fi
+    echo '将删除 V2 程序、服务、自启、回滚定时器及其专用路由规则。'
+    echo '保留 DC、V1、Docker 网络和当前默认网关。'
+    confirm '确认彻底清除 V2（不备份）？' || return 0
+    systemctl stop "$TIMER" 2>/dev/null || true
+    systemctl stop public-reply-v2-rollback.service 2>/dev/null || true
+    "$V2" remove || { err 'V2 卸载失败，请检查状态'; return 1; }
+    systemctl reset-failed "$U2" 2>/dev/null || true
+    if [[ -e $V2 || -e $UNITDIR/$U2 || -e /run/public-reply-v2 ]] ||
+       running "$U2" || enabled "$U2" || running "$TIMER" ||
+       ip -4 rule show | grep -Eq '^(9996|9997):' ||
+       [[ -n $(ip -4 route show table 101 2>/dev/null || true) ]]; then
+        err '检测到 V2 文件或路由残留，请查看详细状态；不自动清除未知配置'
+        return 1
+    fi
+    if ! command -v nft >/dev/null || ! nft list tables >/dev/null 2>&1; then
+        err '无法验证 nftables 清理结果，请手动检查'; return 1
+    fi
+    if nft list table ip lt_public_reply_v2 >/dev/null 2>&1; then
+        err 'V2 专用 nftables 表仍存在，请检查；不自动清除未知配置'; return 1
+    fi
+    echo 'V2 已彻底清除，DC 和 V1 保留，默认网关不变。'
+    echo '如需再次使用 V2，请使用原 V2 安装脚本重新安装。'
+}
+
 detail(){
     echo '========== IPv4 策略路由 =========='
     ip -4 rule show
@@ -311,6 +343,7 @@ menu(){
         echo '  04. V2 限时试运行（5 分钟自动回滚）'
         echo '  05. 确认 V2 试运行并开启自启'
         echo '  06. V2 完全接管公网回程（停用 V1）'
+        echo '  12. 一键彻底清除 V2 程序及路由规则（不备份）'
         printf '%b\n' '\033[1;36m V1 · NPM HTTPS 端口回程路由（备用方案）\033[0m'
         echo '  07. 一键安装或恢复 V1（停用 V2）'
         echo '  08. 彻底清除 V1 程序及路由规则（不备份）'
@@ -332,6 +365,7 @@ menu(){
             8|08) clear_v1;;
             9|09) detail;;
             10) logs;;
+            12) clear_v2;;
             11) if confirm '确认仅卸载 dc 菜单？'; then
                     rm -f "$SELF" && echo 'dc 菜单已卸载，V1/V2 不受影响。'
                     return
