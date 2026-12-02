@@ -833,11 +833,6 @@
         "action": "hijack-dns"
       },
       {
-        "preferred_by": "tailscale",
-        "action": "route",
-        "outbound": "🎯 全球直连"
-      },
-      {
         "domain_suffix": [
           "ts.net"
         ],
