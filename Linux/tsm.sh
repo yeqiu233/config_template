@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Tailscale Manager (tsm) v1.0.0 | Debian / Ubuntu / systemd LXC
+# Tailscale Manager (tsm) v1.0.1 | Debian / Ubuntu / systemd LXC
 # Installing the manager does not change Tailscale or network settings.
 set -u
-VERSION=1.0.0
+VERSION=1.0.1
 DEST=/usr/local/bin/tsm
 URL=https://raw.githubusercontent.com/yeqiu233/config_template/main/Linux/tsm.sh
 UNIT=tailscaled.service
@@ -66,6 +66,140 @@ run() {
 }
 opt() { printf '  %s%2s%s  %s\n' "$C" "$1" "$N" "$2"; }
 headpage() { printf '\n%s%s%s\n' "$B" "$1" "$N"; line; }
+# Proxy configuration belongs only to this manager.
+PD=/etc/tsm
+DROP=/etc/systemd/system/tailscaled.service.d/99-tsm-proxy.conf
+ENVFILE=/etc/tsm/tailscaled-proxy.env
+DL=/etc/tsm/download-proxy
+proxy_mode() {
+    if [[ ! -f "$DROP" ]]; then printf '原始配置'
+    elif grep -q '^UnsetEnvironment=' "$DROP"; then printf '直连'
+    elif grep -q '^EnvironmentFile=' "$DROP"; then printf '代理'
+    else printf '未知'; fi
+}
+download_mode() {
+    local p=''
+    [[ ! -f "$DL" ]] || IFS= read -r p < "$DL"
+    case "$p" in http://*|https://*) printf '代理';; direct) printf '直连';; *) printf '继承环境';; esac
+}
+proxy_url() {
+    local value port
+    read -r -p '输入 HTTP/Mixed 代理地址（如 http://192.168.200.21:7890）：' value || return 1
+    [[ "$value" =~ ^https?://([a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\]):([0-9]{1,5})$ ]] || { err '仅支持 http(s)://主机:端口，不支持认证、路径或 SOCKS 端口。'; return 1; }
+    port=$((10#${BASH_REMATCH[2]}))
+    ((port>=1 && port<=65535)) || { err '端口必须为 1–65535。'; return 1; }
+    printf '%s\n' "$value"
+}
+save_private() {
+    local dest="$1" tmp
+    tmp=$(mktemp "$(dirname "$dest")/.tsm.XXXXXX") || return 1
+    if cat > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$dest"; then return 0; fi
+    rm -f "$tmp"; return 1
+}
+manager_curl() {
+    local p=''
+    [[ ! -f "$DL" ]] || IFS= read -r p < "$DL"
+    case "$p" in
+        http://*|https://*) curl --proxy "$p" --noproxy '' "$@";;
+        direct) curl --proxy '' --noproxy '*' "$@";;
+        *) curl "$@";;
+    esac
+}
+probe_url() {
+    local mode="$1" url="$2" proxy="$3" code
+    local -a args=()
+    if [[ "$mode" == proxy ]]; then args=(--proxy "$proxy" --noproxy ''); else args=(--proxy '' --noproxy '*'); fi
+    code=$(curl "${args[@]}" -sS -o /dev/null -w '%{http_code}' --connect-timeout 6 --max-time 12 "$url") || { warn "$url 连接失败"; return 1; }
+    if [[ "$code" =~ ^[23][0-9][0-9]$ ]]; then ok "$url  HTTP $code"; return 0; fi
+    warn "$url  HTTP $code（未通过）"; return 1
+}
+proxy_process() {
+    local pid
+    pid=$(systemctl show -p MainPID --value "$UNIT" 2>/dev/null)
+    [[ "$pid" =~ ^[1-9][0-9]*$ && -r "/proc/$pid/environ" ]] || { warn '无法读取运行中的 tailscaled 环境。'; return 1; }
+    if tr '\0' '\n' < "/proc/$pid/environ" | grep -Eq '^(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy)=.+'; then
+        info '实际运行环境：存在显式代理变量'
+    else info '实际运行环境：未发现显式代理变量'; fi
+}
+proxy_restore() {
+    local backup="$1" rc=0
+    rm -f "$DROP" "$ENVFILE" || rc=1
+    if [[ -f "$backup/drop" ]]; then cp -p "$backup/drop" "$DROP" || rc=1; fi
+    if [[ -f "$backup/env" ]]; then cp -p "$backup/env" "$ENVFILE" || rc=1; fi
+    systemctl daemon-reload && systemctl restart "$UNIT" || rc=1
+    return "$rc"
+}
+apply_service_proxy() {
+    local mode="$1" proxy="${2:-}" backup rc=0
+    systemd_ready || return
+    systemctl is-active --quiet "$UNIT" || { err '请先启动 tailscaled，再修改代理。'; return; }
+    danger '需重启 tailscaled 才能生效，确认修改？' || return
+    mkdir -p "$PD" "$(dirname "$DROP")" || return
+    backup=$(mktemp -d "$PD/rollback.XXXXXX") || return
+    if [[ -f "$DROP" ]]; then cp -p "$DROP" "$backup/drop" || { rm -rf "$backup"; return; }; fi
+    if [[ -f "$ENVFILE" ]]; then cp -p "$ENVFILE" "$backup/env" || { rm -rf "$backup"; return; }; fi
+    case "$mode" in
+        proxy)
+            printf 'HTTP_PROXY=%s\nHTTPS_PROXY=%s\nhttp_proxy=%s\nhttps_proxy=%s\nALL_PROXY=\nall_proxy=\nNO_PROXY=localhost,127.0.0.1,::1\nno_proxy=localhost,127.0.0.1,::1\n' "$proxy" "$proxy" "$proxy" "$proxy" | save_private "$ENVFILE" || rc=1
+            if ((rc==0)); then printf '[Service]\nEnvironmentFile=%s\n' "$ENVFILE" | save_private "$DROP" || rc=1; fi;;
+        direct)
+            printf '[Service]\nUnsetEnvironment=HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy\n' | save_private "$DROP" || rc=1
+            if ((rc==0)); then rm -f "$ENVFILE" || rc=1; fi;;
+        inherit) rm -f "$DROP" "$ENVFILE" || rc=1;;
+        *) rc=1;;
+    esac
+    if ((rc==0)) && systemctl daemon-reload && systemctl restart "$UNIT" && systemctl is-active --quiet "$UNIT"; then
+        rm -rf "$backup"
+        ok '服务已重启，代理配置已应用。'
+        proxy_process
+        warn '服务运行不代表控制面已连通，请使用网络检测和节点直连检测进一步确认。'
+        if [[ "$mode" == proxy ]]; then warn '其他 systemd 配置可能覆盖代理变量。'; fi
+    else
+        err '应用失败，尝试恢复原配置。'
+        if proxy_restore "$backup"; then rm -rf "$backup"; ok '原配置已恢复。'; else err "恢复失败，备份保留在 $backup，请通过独立管理通道检查。"; fi
+    fi
+}
+proxy_menu() {
+    local n p
+    headpage '代理 / 直连管理'
+    printf '  服务模式：%s\n  下载模式：%s\n' "$(proxy_mode)" "$(download_mode)"
+    if [[ -f "$ENVFILE" ]]; then grep '^HTTPS_PROXY=' "$ENVFILE" | sed 's/^HTTPS_PROXY=/  服务代理：/'; fi
+    if [[ -f "$DL" && $(download_mode) == '代理' ]]; then printf '  下载代理：'; cat "$DL"; fi
+    if has systemctl && [[ -d /run/systemd/system ]]; then proxy_process || true; fi
+    printf '\n'
+    opt 1 '设置 Tailscale 服务代理'
+    opt 2 'Tailscale 服务切换为直连'
+    opt 3 '恢复 Tailscale 原始代理配置'
+    opt 4 '测试直连（控制服务器 / GitHub）'
+    opt 5 '测试指定代理（控制服务器 / GitHub）'
+    opt 6 '设置管理脚本下载代理'
+    opt 7 '管理脚本下载切换为直连'
+    opt 8 '管理脚本下载恢复继承环境'
+    opt 0 '返回'
+    read -r -p '请选择：' n || return
+    case "$n" in
+        1|5|6)
+            has curl || { err '缺少 curl。'; return; }
+            p=$(proxy_url) || return
+            case "$n" in
+                1) if ! probe_url proxy https://controlplane.tailscale.com/derpmap/default "$p"; then warn '官方控制服务器测试失败；自定义控制服务器场景可能不同。'; ask '仍要应用代理？' || return; fi
+                   apply_service_proxy proxy "$p";;
+                5) probe_url proxy https://controlplane.tailscale.com/derpmap/default "$p"; probe_url proxy https://raw.githubusercontent.com/yeqiu233/config_template/main/Linux/tsm.sh "$p";;
+                6) probe_url proxy https://raw.githubusercontent.com/yeqiu233/config_template/main/Linux/tsm.sh "$p" || { ask '测试失败，仍要保存？' || return; }
+                   mkdir -p "$PD" && printf '%s\n' "$p" | save_private "$DL" && ok '已保存下载代理。';;
+            esac;;
+        2) apply_service_proxy direct;;
+        3) apply_service_proxy inherit;;
+        4) has curl || { err '缺少 curl。'; return; }
+           probe_url direct https://controlplane.tailscale.com/derpmap/default ''; probe_url direct https://raw.githubusercontent.com/yeqiu233/config_template/main/Linux/tsm.sh '';;
+        7) mkdir -p "$PD" && printf 'direct\n' | save_private "$DL" && ok '下载已切换为直连。';;
+        8) rm -f "$DL" && ok '下载已恢复继承当前环境。';;
+    esac
+    info '服务代理仅用于支持代理的 HTTP(S) 连接；UDP 打洞仍由 Tailscale 自己处理。'
+    info '下载代理仅用于脚本的 curl 下载，不会自动代理 APT 或 tailscale update。'
+    info '直连指不使用显式应用层代理；透明网关仍可能转发流量。'
+}
+
 status_header() {
     local ver='未安装' svc='未知' boot='未知' ip='未连接' state='未知' node
     node=$(hostname 2>/dev/null || echo unknown)
@@ -86,6 +220,7 @@ status_header() {
     printf '  主机：%s    内核：%s\n' "$node" "$ver"
     printf '  服务：%s    自启：%s    组网：%s\n' "$svc" "$boot" "$state"
     printf '  Tailscale IP：%s\n' "$ip"
+    printf '  服务代理：%s    下载代理：%s\n' "$(proxy_mode)" "$(download_mode)"
     printf '  IPv4 转发：%s    IPv6 转发：%s\n' "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo '?')" "$(cat /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null || echo '?')"
 }
 install_core() {
@@ -103,7 +238,7 @@ install_core() {
         has curl || { err '缺少 curl，请先安装 curl。'; return; }
         local tmp
         tmp=$(mktemp) || return
-        if curl -fsSL --connect-timeout 15 --max-time 120 https://tailscale.com/install.sh -o "$tmp"; then run bash "$tmp"; else err '下载安装脚本失败。'; fi
+        if manager_curl -fsSL --connect-timeout 15 --max-time 120 https://tailscale.com/install.sh -o "$tmp"; then run bash "$tmp"; else err '下载安装脚本失败。'; fi
         rm -f "$tmp"
     fi
 }
@@ -291,7 +426,7 @@ update_manager() {
     ask '确认从 GitHub 更新管理脚本（不修改 Tailscale 配置）？' || return
     local tmp
     tmp=$(mktemp) || return
-    if curl -fsSL --connect-timeout 10 --max-time 60 "$URL" -o "$tmp" && grep -q '^# Tailscale Manager (tsm)' "$tmp" && bash -n "$tmp" && install_self "$tmp"; then
+    if manager_curl -fsSL --connect-timeout 10 --max-time 60 "$URL" -o "$tmp" && grep -q '^# Tailscale Manager (tsm)' "$tmp" && bash -n "$tmp" && install_self "$tmp"; then
         rm -f "$tmp"; ok '已更新，重新进入菜单。'; exec "$DEST"
     else rm -f "$tmp"; err '更新失败，原脚本未主动删除。'; fi
 }
@@ -319,10 +454,11 @@ while true; do
     opt 12 '查看运行日志'
     opt 13 '更新管理脚本'
     opt 14 '卸载管理脚本（保留 Tailscale）'
+    opt 15 '代理 / 直连管理'
     opt 00 '退出'
     line
     printf '  管理脚本：%s\n' "$DEST"
-    read -r -p '  请选择 [00-14]：' choice || exit 0
+    read -r -p '  请选择 [00-15]：' choice || exit 0
     printf '\n'
     case "$choice" in
         01|1) install_core;;
@@ -338,7 +474,8 @@ while true; do
         11) service_menu;;
         12) logs_menu;;
         13) update_manager;;
-        14) if ask '确认只删除管理脚本（不修改网络或卸载 Tailscale）？'; then rm -f "$DEST" && ok '已卸载管理脚本'; exit 0; fi;;
+        14) if ask '确认只删除管理脚本（保留 Tailscale 及代理配置）？'; then rm -f "$DEST" && ok '已卸载管理脚本'; exit 0; fi;;
+        15) proxy_menu;;
         00|0) exit 0;;
         *) warn '无效选项。';;
     esac
