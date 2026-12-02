@@ -1,5 +1,5 @@
 {
-  "$schema": "https://raw.githubusercontent.com/SagerNet/sing-box/v1.14.6/docs/schema.json",
+  "$schema": "https://sing-box.sagernet.org/schema.json",
   "log": {
     "disabled": false,
     "level": "info",
