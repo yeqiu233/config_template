@@ -34,7 +34,7 @@ if [[ ! -t 0 || ! -t 1 ]]; then
     fi
 fi
 R='' G='' Y='' C='' B='' N=''
-if [[ -t 1 && "$TERM" != dumb ]]; then
+if [[ -t 1 && "${TERM:-dumb}" != dumb ]]; then
     R=$'\033[31m'; G=$'\033[32m'; Y=$'\033[33m'; C=$'\033[36m'; B=$'\033[1m'; N=$'\033[0m'
 fi
 line() { printf '%s%s%s\n' "$C" '────────────────────────────────────────────────────────────' "$N"; }
@@ -298,7 +298,7 @@ update_manager() {
 # Ctrl+C ends foreground diagnostics, not the entire menu.
 trap ':' INT
 while true; do
-    if [[ -t 1 && "$TERM" != dumb ]]; then printf '\033[2J\033[H'; fi
+    if [[ -t 1 && "${TERM:-dumb}" != dumb ]]; then printf '\033[2J\033[H'; fi
     line
     printf '%s  TAILSCALE  ·  组网管理中心  v%s%s\n' "$B$C" "$VERSION" "$N"
     line; status_header; line
