@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Tailscale Manager (tsm) v1.0.2 | Debian / Ubuntu / systemd LXC
+# Tailscale Manager (tsm) v1.0.3 | Debian / Ubuntu / systemd LXC
 # Installing the manager does not change Tailscale or network settings.
 set -u
-VERSION=1.0.2
+VERSION=1.0.3
 DEST=/usr/local/bin/tsm
 URL=https://raw.githubusercontent.com/yeqiu233/config_template/main/Linux/tsm.sh
 UNIT=tailscaled.service
@@ -192,36 +192,90 @@ print("自定义控制服务器：",d.get("ControlURL") or "默认")
 '
 }
 peer_list() {
-    tailscale status --json | python3 -c '
+    # Peer contains other nodes only; Self is never included.
+    timeout 8 tailscale status --json | python3 -c '
 import json,sys
 try: d=json.load(sys.stdin)
-except Exception: sys.exit("无法读取节点列表")
-for p in sorted((d.get("Peer") or {}).values(),key=lambda x:x.get("HostName","")):
+except Exception: sys.exit("无法读取节点列表，请确认 Tailscale 服务正常。")
+if not isinstance(d.get("Peer"),dict): sys.exit(0)
+for p in sorted(d["Peer"].values(),key=lambda x:(x.get("HostName") or "").lower()):
     ips=p.get("TailscaleIPs") or []
     ip=next((i for i in ips if ":" not in i),ips[0] if ips else "")
-    if ip: print(ip+"\t"+(p.get("HostName") or ip))
+    name=p.get("HostName") or p.get("DNSName") or ip
+    name=" ".join(name.split())
+    online=p.get("Online")
+    state="在线" if online is True else "离线" if online is False else "未知"
+    if ip: print(ip+"\t"+name+"\t"+state)
 '
+}
+ping_target() {
+    local target="$1"
+    [[ -n "$target" && "$target" != -* && "$target" != *[[:space:]]* ]] || { err '目标无效'; return 1; }
+    timeout 30 tailscale ping --c=5 --timeout=3s --until-direct=true "$target" || { warn '检测未正常完成，请查看上方输出。'; return 1; }
 }
 ping_menu() {
     ts_ready || return
-    tailscale status
-    printf '\n'; opt 1 '检测指定节点（尝试 P2P 直连）'; opt 2 '逐个检测全部其他节点'; opt 0 '返回'
-    read -r -p '请选择：' n || return
-    local target peers ip name
-    case "$n" in
-        1) read -r -p '输入节点名称或 Tailscale IP：' target || return
-           [[ -n "$target" && "$target" != -* && "$target" != *[[:space:]]* ]] || { err '目标无效'; return; }
-           run timeout 30 tailscale ping --c=5 --timeout=3s --until-direct=true "$target";;
-        2) has python3 || { err '批量检测需要 python3。'; return; }
-           peers=$(peer_list) || return
-           [[ -n "$peers" ]] || { warn '没有可检测的其他节点。'; return; }
-           while IFS=$'\t' read -r ip name; do
-               [[ -n "$ip" ]] || continue
-               headpage "$name ($ip)"
-               timeout 25 tailscale ping --c=5 --timeout=3s --until-direct=true "$ip" || warn '未获得正常结果，请查看上方输出。'
-           done <<< "$peers";;
-    esac
-    printf '\n'; info 'via IP:端口 = 直连（可能是局域网 IP）；via DERP = 中继；peer-relay = 节点中继。'
+    local target peers ip name state n i index
+    local -a ips=() names=() states=()
+    while true; do
+        headpage '节点直连检测'
+        ips=(); names=(); states=()
+        if has python3; then
+            if peers=$(peer_list); then
+                while IFS=$'\t' read -r ip name state; do
+                    [[ -n "$ip" ]] || continue
+                    ips+=("$ip"); names+=("$name"); states+=("$state")
+                done <<< "$peers"
+            else warn '自动读取失败，可以使用手动检测。'; fi
+        else warn '自动读取节点需要 python3，可以使用手动检测。'; fi
+        if (("${#ips[@]}" > 0)); then
+            printf '  已发现 %s 个其他节点（自动排除本机）\n\n' "${#ips[@]}"
+            printf '  %-4s %-24s %-39s %s\n' '编号' '节点名称' 'Tailscale IP' '状态'
+            line
+            for i in "${!ips[@]}"; do
+                printf '  %s%02d%s   %-24s %-39s ' "$C" "$((i+1))" "$N" "${names[i]}" "${ips[i]}"
+                case "${states[i]}" in
+                    在线) printf '%s在线%s\n' "$G" "$N";;
+                    离线) printf '%s离线%s\n' "$Y" "$N";;
+                    *) printf '未知\n';;
+                esac
+            done
+        else
+            warn '没有读取到可选节点。'
+        fi
+        line
+        opt A '检测全部节点（包括离线节点）'
+        opt M '手动输入 IP 或节点名称'
+        opt R '刷新节点列表'
+        opt 00 '返回主菜单'
+        read -r -p '请选择节点编号或功能 [A/M/R/00]：' n || return
+        case "$n" in
+            0|00) return;;
+            r|R) continue;;
+            m|M)
+                read -r -p '输入节点名称或 IP：' target || return
+                headpage "手动检测：$target"
+                ping_target "$target" || true;;
+            a|A)
+                if (("${#ips[@]}" == 0)); then warn '没有可检测的节点。'; else
+                    for i in "${!ips[@]}"; do
+                        headpage "${names[i]} (${ips[i]})"
+                        ping_target "${ips[i]}" || true
+                    done
+                fi;;
+            *)
+                if [[ "$n" =~ ^[0-9]{1,6}$ ]]; then
+                    index=$((10#$n-1))
+                    if ((index>=0 && index<${#ips[@]})); then
+                        headpage "${names[index]} (${ips[index]})"
+                        ping_target "${ips[index]}" || true
+                    else warn '节点编号不存在。'; fi
+                else warn '无效选项，请输入节点编号、A、M、R 或 00。'; fi;;
+        esac
+        printf '\n'
+        info 'via IP:端口 = 直连（可能是局域网 IP）；via DERP = 中继；peer-relay = 节点中继。'
+        read -r -p '按 Enter 返回节点检测菜单...' _ || return
+    done
 }
 forward_status() {
     printf 'IPv4 forwarding: '; cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || true
@@ -369,7 +423,7 @@ while true; do
     opt 02 '连接 / 登录管理'
     opt 03 '查看节点与当前配置'
     opt 04 '网络检测（NAT / UDP / DERP）'
-    opt 05 '节点直连检测（单个 / 全部）'
+    opt 05 '节点直连检测（自动列表 / 手动 / 全部）'
     printf '%s  网络设置%s\n' "$B" "$N"
     opt 06 '子网路由 / SNAT 管理'
     opt 07 '出口节点管理'
