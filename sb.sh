@@ -307,7 +307,7 @@ install_box(){
     [[ $target =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)(\.[0-9]+)?)?$ ]] || { err '版本无效或未获取，请使用手动指定版本'; return 1; }
     [[ $cur != "$target" ]] || { ok '已经是所选版本'; return 0; }
     warn '仅安装内核：下载成功后停止现有服务，安装后保持停止并关闭自启。若通过此内核的 Tailscale 连接，请先切换到本地控制台。'
-    if [[ -n $cur ]] && dpkg --compare-versions "${target/-/~}" lt "${cur/-/~}"; then
+    if [[ -n $cur ]] && dpkg --compare-versions "${target/-/\~}" lt "${cur/-/\~}"; then
         warn "降级：$cur -> $target，现有配置可能不兼容"
         ask '确认降级？' || return 0
     fi
@@ -337,6 +337,7 @@ install_selected(){
         "https://api.github.com/repos/SagerNet/sing-box/releases/tags/v$target" 2>/dev/null |
         jq -r --arg asset "$asset" '[.assets[]? | select(.name==$asset) | .digest // empty] | first // empty' 2>/dev/null) || digest=''
     [[ $digest =~ ^sha256:[0-9a-fA-F]{64}$ ]] || digest=''
+    digest=${digest,,}
     [[ -z $digest ]] || info '已获取官方 SHA-256 摘要，将校验下载文件'
     audit=$(dpkg --audit 2>&1) || { rm -rf -- "$tmp"; err '无法检查 dpkg 状态'; return 1; }
     if [[ -n $audit ]]; then
@@ -874,7 +875,7 @@ self_update(){
     ask '更新 sb 管理脚本（不更新内核）？' || return 2
     tmp=$(mktemp /tmp/sb-update.XXXXXXXX) || return 1
     for base in '' "$PROXY" https://gh-proxy.org/; do
-        if fetch --max-filesize 2097152 "${base}$url" -o "$tmp" && bash -n "$tmp" && grep -Fq 'sing-box 管理工具' "$tmp"; then found=1; break; fi
+        if fetch --proto '=https' --proto-redir '=https' --max-filesize 2097152 "${base}$url" -o "$tmp" && bash -n "$tmp" && grep -Fq 'sing-box 管理工具' "$tmp"; then found=1; break; fi
     done
     if (( ! found )); then rm -f -- "$tmp"; err '无法下载或校验管理脚本'; return 1; fi
     if cmp -s "$tmp" "$SELF"; then rm -f -- "$tmp"; ok '管理脚本未变化'; return 2; fi
