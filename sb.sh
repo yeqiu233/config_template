@@ -107,6 +107,25 @@ network_probe(){
     done
     warn "$label：无法访问"; return 1
 }
+network_policy(){
+    local p; p=$(settings_get '.network_policy // "any"' 2>/dev/null) || p=any
+    case $p in any|both|cn) printf '%s' "$p";; *) printf 'any';; esac
+}
+network_pass(){
+    local cn=$1 foreign=$2
+    case $(network_policy) in both) ((cn && foreign));; cn) ((cn));; *) ((cn || foreign));; esac
+}
+network_policy_menu(){
+    local a p
+    printf '当前策略：%s\n' "$(network_policy)"
+    ui_item 1 '宽松：任一网络通过（默认）'
+    ui_item 2 '严格：国内及国外均通过'
+    ui_item 3 '国内：仅要求国内通过'
+    ui_item 0 '返回'
+    read -r -p '请选择: ' a || return 0
+    case $a in 1) p=any;; 2) p=both;; 3) p=cn;; *) return 0;; esac
+    settings_write --arg p "$p" '.network_policy=$p' && ok '网络检测策略已保存'
+}
 guard_pending(){
     local u state
     for u in "$GUARD.timer" "$GUARD.service"; do
@@ -137,15 +156,15 @@ guarded_start(){
             info '正在检查国内、国外网络……'
             network_probe '国内网络' 'https://www.baidu.com/' 'https://connect.rom.miui.com/generate_204' && cn=1
             network_probe '国外网络' 'https://www.gstatic.com/generate_204' 'https://www.cloudflare.com/cdn-cgi/trace' && foreign=1
-            if ((cn || foreign)) && systemctl is-active --quiet sing-box.service; then
+            if network_pass "$cn" "$foreign" && systemctl is-active --quiet sing-box.service; then
                 # Cancel only after connectivity is confirmed. If the guard has
                 # already fired, keep the service stopped instead of racing it.
                 if systemctl stop "$GUARD.timer" && ! guard_pending && [[ ! -e $HOLD ]] && systemctl is-active --quiet sing-box.service; then
-                    if ((cn && foreign)); then ok '国内、国外网络检测均通过'; else warn '仅一类网络检测通过，按设置保留内核运行'; fi
+                    if ((cn && foreign)); then ok '国内、国外网络检测均通过'; else warn '已满足当前网络检测策略，保留内核运行'; fi
                     return 0
                 fi
                 warn '失联保护已触发或无法解除'
-            else warn '两类网络均未通过，或服务已退出'; fi
+            else warn '网络检测未满足当前策略，或服务已退出'; fi
         else warn '内核未进入运行状态'; fi
     else warn '内核启动失败或超时'; fi
     # Keep the independent guard armed until the immediate stop is confirmed.
@@ -266,18 +285,15 @@ install_box(){
     local cur stable='' beta='' releases choice target='' base="$PROXY" source='官方更新日志'
     info '状态检查中……'
     cur=$(version) || cur=''
-    if releases=$(release_query "$base"); then
-        IFS='|' read -r stable beta <<< "$releases"
-    else
-        warn '查询失败，未修改配置或服务。'
-        ui_item 1 '使用备用代理查询'; ui_item 2 '手动输入版本'; ui_item 0 '返回'
-        read -r -p '请选择: ' choice || return 0
-        case $choice in
-            1) base=https://gh-proxy.org/; if releases=$(release_query "$base"); then IFS='|' read -r stable beta <<< "$releases"; else warn '备用代理查询失败，仍可手动指定版本'; fi;;
-            2) :;;
-            *) return 0;;
-        esac
-    fi
+    local candidate found=0
+    for candidate in "$PROXY" https://gh-proxy.org/ ''; do
+        if releases=$(release_query "$candidate"); then
+            base=$candidate; found=1
+            IFS='|' read -r stable beta <<< "$releases"
+            break
+        fi
+    done
+    if (( ! found )); then warn '所有下载源均未获取到版本，可手动指定版本'; fi
     printf '\n当前安装版本：%s\n稳定版（%s）：%s\n测试版（%s）：%s\n\n' "${cur:-未安装}" "$source" "${stable:-未获取}" "$source" "${beta:-未获取}"
     ui_item 1 '安装稳定版'; ui_item 2 '安装测试版'; ui_item 3 '手动指定版本'; ui_item 0 '返回'
     read -r -p '请选择: ' choice || return 0
@@ -289,7 +305,11 @@ install_box(){
     [[ $target =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)(\.[0-9]+)?)?$ ]] || { err '版本无效或未获取，请使用手动指定版本'; return 1; }
     [[ $cur != "$target" ]] || { ok '已经是所选版本'; return 0; }
     warn '仅安装内核：下载成功后停止现有服务，安装后保持停止并关闭自启。若通过此内核的 Tailscale 连接，请先切换到本地控制台。'
-    ask "确认通过 $base 安装 sing-box $target？" || return 0
+    if [[ -n $cur ]] && dpkg --compare-versions "$target" lt "$cur"; then
+        warn "降级：$cur -> $target，现有配置可能不兼容"
+        ask '确认降级？' || return 0
+    fi
+    ask "确认安装 sing-box $target？" || return 0
     locked install_selected "$target" "$base"
 }
 install_selected(){
@@ -305,13 +325,38 @@ install_selected(){
     [[ $arch =~ ^[a-z0-9]+$ ]] || return 1
     tmp=$(mktemp -d) || return 1; log=$STATE/install.log
     package="$tmp/sing-box.deb"
-    url="${base}https://github.com/SagerNet/sing-box/releases/download/v${target}/sing-box_${target}_linux_${arch}.deb"
+    url="https://github.com/SagerNet/sing-box/releases/download/v${target}/sing-box_${target}_linux_${arch}.deb"
     atomic_text "$log" '' || { rm -rf -- "$tmp"; return 1; }
     info '正在下载官方内核安装包（此时不停止现有服务）……'
-    if ! curl -q -4 -fSL --connect-timeout 8 --max-time 180 --retry 0 --proto '=https' --proto-redir '=https' "$url" -o "$package" > "$log" 2>&1 ||
-       [[ $(dpkg-deb -f "$package" Package 2>>"$log") != sing-box || $(dpkg-deb -f "$package" Architecture 2>>"$log") != "$arch" ]]; then
+    local candidate found=0 pkgver audit
+    audit=$(dpkg --audit 2>&1) || { rm -rf -- "$tmp"; err '无法检查 dpkg 状态'; return 1; }
+    if [[ -n $audit ]]; then
+        printf '%s\n' "$audit"; rm -rf -- "$tmp"; err '请先处理未完成的软件包事务'; return 1
+    fi
+    local -A tried=()
+    for candidate in "$base" "$PROXY" https://gh-proxy.org/ ''; do
+        [[ -z ${tried[${candidate:-direct}]+x} ]] || continue
+        tried[${candidate:-direct}]=1
+        info "下载源：${candidate:-GitHub 直连}"
+        rm -f -- "$package"
+        if [[ -t 1 ]]; then
+            curl -q -4 -fL --progress-bar --connect-timeout 8 --max-time 180 --retry 0 --proto '=https' --proto-redir '=https' "${candidate}$url" -o "$package" || continue
+        else
+            curl -q -4 -fsSL --connect-timeout 8 --max-time 180 --retry 0 --proto '=https' --proto-redir '=https' "${candidate}$url" -o "$package" >> "$log" 2>&1 || continue
+        fi
+        pkgver=$(dpkg-deb -f "$package" Version 2>>"$log") || continue
+        if [[ $(dpkg-deb -f "$package" Package 2>>"$log") == sing-box &&
+              $(dpkg-deb -f "$package" Architecture 2>>"$log") == "$arch" &&
+              $pkgver == "$target" ]] &&
+           dpkg-deb --fsys-tarfile "$package" 2>>"$log" | tar -tf - >/dev/null 2>>"$log"; then
+            found=1; break
+        fi
+        warn '安装包版本、架构或归档检查失败，尝试其他下载源'
+    done
+    if (( ! found )); then
         tail -n 10 "$log"; rm -rf -- "$tmp"; err '下载失败或软件包不匹配，未停止服务'; return 1
     fi
+    info "安装包结构检查通过：$pkgver / $arch（未验证官方签名）"
     if ((had)); then
         save="$tmp/config.previous"
         if ! cp -- "$CFG" "$save"; then rm -rf -- "$tmp"; err '无法暂存原配置，取消安装'; return 1; fi
@@ -343,7 +388,23 @@ install_selected(){
     ok "内核安装完成：$(version)"
     info '未启动内核，未开启自启。请使用菜单 02 下载并导入有效配置。'
 }
+record_result(){
+    local category=$1 result=$2 mode=$3
+    settings_write --arg k "$category" --arg t "$(date '+%F %T')" --arg r "$result" --arg m "$mode" \
+        '.last_result[$k]={time:$t,result:$r,mode:$m}' || warn '无法保存操作结果'
+}
+show_result(){
+    local k=$1 value
+    value=$(jq -r --arg k "$k" '.last_result[$k] | if .==null then "暂无记录" else (.time+"  "+.result+"  ("+.mode+")") end' "$SETTINGS" 2>/dev/null) || value='暂无记录'
+    printf '  最近操作：%s\n' "$value"
+}
 update_config(){
+    local mode=${1:-manual} rc=0
+    update_config_inner "$mode" || rc=$?
+    if ((rc==0)); then record_result config '成功' "$mode"; else record_result config '失败或取消' "$mode"; fi
+    return "$rc"
+}
+update_config_inner(){
     local mode=${1:-manual} u tmp normalized backup='' had=0 washeld=0
     need curl jq sing-box systemd-run || return 1; check_layout || return 1
     if [[ -e $HOLD && $mode != manual ]]; then warn '内核处于安全停机状态，仅允许通过菜单 02 手动导入'; return 1; fi
@@ -354,7 +415,7 @@ update_config(){
     tmp=$(mktemp) || return 1
     info '正在下载并验证配置……'
     normalized=$(mktemp) || { rm -f -- "$tmp"; return 1; }
-    if ! fetch "$u" -o "$tmp" || ! jq -e 'type=="object"' "$tmp" >/dev/null || ! normalize_ui "$tmp" > "$normalized" || ! check_cfg "$normalized"; then rm -f -- "$tmp" "$normalized"; err '下载或校验失败，旧配置及服务未修改。'; return 1; fi
+    if ! fetch --retry 2 --retry-delay 1 --retry-max-time 100 --max-filesize 16777216 "$u" -o "$tmp" || ! jq -e 'type=="object"' "$tmp" >/dev/null || ! normalize_ui "$tmp" > "$normalized" || ! check_cfg "$normalized"; then rm -f -- "$tmp" "$normalized"; err '下载或校验失败，旧配置及服务未修改。'; return 1; fi
     rm -f -- "$tmp"; tmp=$normalized
     if [[ -f $CFG ]] && jq -e --slurpfile new "$tmp" '. == $new[0]' "$CFG" >/dev/null 2>&1; then
         rm -f -- "$tmp"
@@ -393,6 +454,44 @@ update_config(){
     fi
     return 1
 }
+restore_config(){
+    local tmp rc=0
+    need jq sing-box || return 1
+    check_layout || return 1
+    [[ -s $BACKUP && ! -L $BACKUP && $(stat -c '%u:%h' "$BACKUP") == 0:1 ]] || { err '没有可用的配置备份'; return 1; }
+    if guard_pending; then err '网络保护任务尚未结束'; return 1; fi
+    tmp=$(mktemp) || return 1
+    if ! normalize_ui "$BACKUP" > "$tmp" || ! check_cfg "$tmp"; then
+        rm -f -- "$tmp"; err '备份校验失败，当前配置未修改'; return 1
+    fi
+    warn '恢复唯一备份将替换当前配置并尝试安全启动，原备份保留'
+    ask '确认恢复？' || { rm -f -- "$tmp"; return 0; }
+    if ! hold_service; then rm -f -- "$tmp"; return 1; fi
+    if ! atomic_file "$tmp" "$CFG"; then rm -f -- "$tmp"; safety_stop; return 1; fi
+    rm -f -- "$tmp"
+    if restart_box_inner imported; then
+        record_result config '恢复成功' manual; ok '已恢复备份，服务运行中'
+    else
+        safety_stop || warn '安全停机未确认，请检查本地控制台'
+        record_result config '恢复后启动失败' manual
+        err '备份已保留，内核保持安全停机'; return 1
+    fi
+}
+config_menu(){
+    show_result config
+    ui_item 1 '下载并更新配置'
+    ui_item 2 '校验当前配置'
+    ui_item 3 '恢复上一份备份'
+    ui_item 0 '返回'
+    local a
+    read -r -p '请选择: ' a || return 0
+    case $a in
+        1) update_config manual;;
+        2) require_box && check_layout && [[ -s $CFG ]] && check_cfg "$CFG" && ok '当前配置校验通过' || err '当前配置不可用或校验失败';;
+        3) restore_config;;
+        *) return 0;;
+    esac
+}
 # systemd 定时器：本地时间，每日一次，关机错过的任务在开机后补跑。
 timer_set(){
     local id=$1 action=$2 t=$3 unit=sb-manager-$1
@@ -419,7 +518,16 @@ EOF
     mv -fT "$UNITS/$unit.service.tmp" "$UNITS/$unit.service" && mv -fT "$UNITS/$unit.timer.tmp" "$UNITS/$unit.timer" &&
     systemctl daemon-reload && systemctl enable --now "$unit.timer" && systemctl restart "$unit.timer" && { if [[ $id == config ]]; then ok "定时任务已启用"; else ok "每日 $t 自动执行（系统本地时间）"; fi; }
 }
-timer_off(){ local u=sb-manager-$1; systemctl disable --now "$u.timer" 2>/dev/null || true; rm -f -- "/etc/systemd/system/$u.timer" "/etc/systemd/system/$u.service"; systemctl daemon-reload && ok '定时任务已移除'; }
+timer_off(){
+    local u=sb-manager-$1 state
+    uninstall_stop_unit "$u.timer" && uninstall_stop_unit "$u.service" || return 1
+    uninstall_disable_unit "$u.timer" || return 1
+    rm -f -- "$UNITS/$u.timer" "$UNITS/$u.service" "$UNITS/timers.target.wants/$u.timer" "/var/lib/systemd/timers/stamp-$u.timer" || return 1
+    systemctl daemon-reload || return 1
+    state=$(systemctl show "$u.timer" -p ActiveState --value 2>/dev/null) || { err '无法确认定时任务状态'; return 1; }
+    [[ $state == inactive || $state == failed ]] || { err '定时任务尚未停止'; return 1; }
+    ok '定时任务已移除'
+}
 # Config update schedule: daily calendar trigger, with a persistent day gate.
 config_interval(){
     local n
@@ -457,6 +565,10 @@ config_schedule_set(){
 }
 config_update_due(){
     local n next t today now
+    if [[ -e $HOLD ]] || ! systemctl is-active --quiet sing-box.service; then
+        info '服务未运行或处于安全停机，跳过本次自动更新；保留原更新计划'
+        return 0
+    fi
     # Existing daily timers continue to work before a new schedule is set.
     next=$(settings_get '.config_schedule.next_due // empty') || return 1
     [[ -n $next ]] || { update_config auto; return $?; }
@@ -472,6 +584,7 @@ config_update_due(){
 config_schedule_show(){
     local next t trigger
     printf '自动更新：%s\n' "$(config_update_status)"
+    show_result config
     if systemctl is-enabled --quiet sb-manager-config.timer 2>/dev/null; then
         next=$(settings_get '.config_schedule.next_due // empty') || return 1
         t=$(config_timer_time)
@@ -525,13 +638,20 @@ panel_load(){
     [[ -z $override ]] || source=$override
     url_ok "$source" || { err '面板下载链接无效'; return 1; }
 }
-choose_panel(){ local -a rows; local i a; [[ -s $CFG ]] || { err '没有配置文件'; return 1; }; need jq python3 || return 1; mapfile -t rows < <(panels); ((${#rows[@]})) || { warn '当前配置没有启用面板'; return 1; }; for i in "${!rows[@]}"; do IFS=$'\t' read -r k n p s ix <<< "${rows[i]}"; printf '%2d. %s\n' "$((i+1))" "${p##*/}"; done; read -r -p '请选择面板（回车返回）: ' a; [[ $a =~ ^[1-9][0-9]{0,3}$ ]] && ((a<=${#rows[@]})) || return 1; panel_load "${rows[a-1]}"; }
+panel_label(){ if [[ $1 == official ]]; then printf '官方 Dashboard'; else printf 'Clash API 面板'; fi; }
+choose_panel(){ local k n p s ix; local -a rows; local i a; [[ -s $CFG ]] || { err '没有配置文件'; return 1; }; need jq python3 || return 1; mapfile -t rows < <(panels); ((${#rows[@]})) || { warn '当前配置没有启用面板'; return 1; }; for i in "${!rows[@]}"; do IFS=$'\t' read -r k n p s ix <<< "${rows[i]}"; ui_item "$((i+1))" "$(panel_label "$k")"; done; read -r -p '请选择面板（回车返回）: ' a; [[ $a =~ ^[1-9][0-9]{0,3}$ ]] && ((a<=${#rows[@]})) || return 1; panel_load "${rows[a-1]}"; }
 # 解包前拒绝路径穿越、链接、特殊文件。只接受有 index.html 的完整面板或单个静态文件。
 prepare_panel(){ python3 - "$@" <<'PY'
 import sys, pathlib, zipfile, tarfile, shutil, stat, urllib.parse, re
 src, out, url, old = sys.argv[1:]
 src, out, old = map(pathlib.Path, (src, out, old))
 raw = out / 'raw'; raw.mkdir(); ready = out / 'ready'
+limit = 512 * 1024 * 1024
+count = total = 0
+def budget(size):
+    global count, total
+    count += 1; total += size
+    if count > 20000 or total > limit: raise ValueError('archive exceeds size or file count limit')
 def dest(n):
     p = pathlib.PurePosixPath(n)
     if p.is_absolute() or '..' in p.parts or '\\' in n: raise ValueError('unsafe archive path')
@@ -540,6 +660,7 @@ try:
     if zipfile.is_zipfile(src):
         with zipfile.ZipFile(src) as z:
             for m in z.infolist():
+                budget(m.file_size)
                 p = dest(m.filename); mode = (m.external_attr >> 16) & 0o170000
                 if mode not in (0, stat.S_IFREG, stat.S_IFDIR): raise ValueError('unsafe zip member')
                 if m.is_dir(): p.mkdir(parents=True, exist_ok=True); continue
@@ -548,6 +669,7 @@ try:
     elif tarfile.is_tarfile(src):
         with tarfile.open(src) as t:
             for m in t:
+                budget(m.size)
                 p = dest(m.name)
                 if m.isdir(): p.mkdir(parents=True, exist_ok=True); continue
                 if not m.isfile(): raise ValueError('unsafe tar member')
@@ -558,6 +680,9 @@ try:
         if not re.fullmatch(r'[A-Za-z0-9_.-]+\.(html?|js|css|json|svg|png|ico|webp|woff2?)', name, re.I): raise ValueError('unknown file format')
         if old.is_dir():
             if any(p.is_symlink() for p in old.rglob('*')): raise ValueError('existing panel contains symlinks')
+            for p in old.rglob('*'):
+                budget(p.stat().st_size if p.is_file() else 0)
+            budget(src.stat().st_size)
             shutil.copytree(old, raw, dirs_exist_ok=True)
         shutil.copyfile(src, raw / name)
     root = raw
@@ -572,14 +697,20 @@ except Exception as e:
 PY
 }
 panel_update(){
+    local mode=$1 rc=0
+    panel_update_inner "$mode" || rc=$?
+    case $rc in 0) record_result "panel-$key" '成功或无变化' "$mode";; 2) record_result "panel-$key" '已取消' "$mode"; return 0;; *) record_result "panel-$key" '失败' "$mode";; esac
+    return "$rc"
+}
+panel_update_inner(){
     local mode=$1 tmp stage saved active=0
     need curl python3 diff || return 1
     ensure_ui || return 1
     tmp=$(mktemp -d) || return 1
     info '正在下载面板并检查内容是否有变化……'
-    if ! fetch "$source" -o "$tmp/download" || ! prepare_panel "$tmp/download" "$tmp" "$source" "$path"; then rm -rf -- "$tmp"; err '面板下载或解包失败，旧文件未修改'; return 1; fi
+    if ! fetch --retry 2 --retry-delay 1 --max-filesize 134217728 "$source" -o "$tmp/download" || ! prepare_panel "$tmp/download" "$tmp" "$source" "$path"; then rm -rf -- "$tmp"; err '面板下载或解包失败，旧文件未修改'; return 1; fi
     if [[ -d $path ]] && diff -qr -x .etag "$path" "$tmp/ready" >/dev/null 2>&1; then rm -rf -- "$tmp"; ok '面板已是当前下载源的最新内容'; return 0; fi
-    if [[ $mode == manual ]]; then info '检测到面板内容变化'; ask '确认更新面板？' || { rm -rf -- "$tmp"; return 0; }; fi
+    if [[ $mode == manual ]]; then info '检测到面板内容变化'; ask '确认更新面板？' || { rm -rf -- "$tmp"; info '已取消更新'; return 2; }; fi
     stage=$(mktemp -d "$(dirname "$path")/.sb-ui.XXXXXX") || { rm -rf -- "$tmp"; return 1; }
     if ! cp -a "$tmp/ready/." "$stage/" || ! chmod -R u=rwX,go=rX "$stage"; then rm -rf -- "$tmp" "$stage"; return 1; fi
     rm -rf -- "$tmp"
@@ -646,7 +777,9 @@ official_update_file(){
 panel_menu(){
     local a t kind name rawpath source idx path key
     choose_panel || return 1
-    printf '\n%s%s%s\n' "$B" "$name" "$N"
+    printf '\n%s%s%s\n' "$B" "$(panel_label "$kind")" "$N"
+    if [[ -f $path/index.html ]]; then ok '面板已安装'; else warn '面板未安装'; fi
+    show_result "panel-$key"
     if [[ $kind == official ]]; then case $(official_state) in on) info '原生自动更新：开启';; off) info '原生自动更新：关闭（静态文件）';; pending) info '原生自动更新：面板未下载，启动时由原生模块处理';; esac; else if systemctl is-active --quiet "sb-manager-panel-$key.timer" 2>/dev/null; then info '定时自动更新：开启'; elif systemctl is-enabled --quiet "sb-manager-panel-$key.timer" 2>/dev/null; then warn '定时自动更新：已启用，未运行'; else info '定时自动更新：未开启'; fi; fi
     ui_item 1 '手动更新'; ui_item 2 '关闭自动更新'; ui_item 3 '开启自动更新'
     [[ $kind != official ]] || ui_item 4 '查找更新文件'
@@ -663,16 +796,71 @@ update_panel_key(){ local row kind name rawpath source idx path key; [[ -s $CFG 
 show_defaults(){
     local u row kind name rawpath source idx path key
     u=$(settings_get '.sub_url // empty') || return 1
-    printf '\nSub-Store: %s\n' "${u:-未设置}"
+    if [[ -n $u ]]; then printf '\nSub-Store：已设置（链接已隐藏）\n'; else printf '\nSub-Store：未设置\n'; fi
     if [[ ! -s $CFG ]]; then printf '面板：暂无配置\n'; return 0; fi
     while IFS= read -r row; do
         panel_load "$row" || continue
-        printf '%s: %s\n' "${path##*/}" "$source"
+        printf '%s：已配置下载源（链接已隐藏）\n' "$(panel_label "$kind")"
     done < <(panels)
 }
-defaults(){ local a u kind name rawpath source idx path key; ui_item 1 '设置 Sub-Store 链接'; ui_item 2 '设置面板下载链接'; ui_item 3 '恢复面板下载链接'; ui_item 4 '查看当前设置信息'; ui_item 0 '返回'; read -r -p '请选择: ' a; case $a in 1) set_sub;; 2) choose_panel || return 1; read -r -p '面板下载链接（回车取消）: ' u; [[ -n $u ]] || return 0; url_ok "$u" || { err '链接无效'; return 1; }; settings_write --arg k "${path##*/}" --arg u "$u" '.panel_urls[$k]=$u' && ok '面板下载链接已保存（用于脚本手动/定时更新）'; [[ $kind != official ]] || info '官方原生自动更新仍使用 config.json 内的 download_url';; 3) choose_panel || return 1; settings_write --arg k "${path##*/}" 'del(.panel_urls[$k])' && ok '已恢复配置中的链接';; 4) show_defaults;; esac; }
+defaults(){ local a u kind name rawpath source idx path key; ui_item 1 '设置 Sub-Store 链接'; ui_item 2 '设置面板下载链接'; ui_item 3 '恢复面板下载链接'; ui_item 4 '查看当前设置信息'; ui_item 5 '网络检测策略'; ui_item 0 '返回'; read -r -p '请选择: ' a; case $a in 1) set_sub;; 2) choose_panel || return 1; read -r -p '面板下载链接（回车取消）: ' u; [[ -n $u ]] || return 0; url_ok "$u" || { err '链接无效'; return 1; }; settings_write --arg k "${path##*/}" --arg u "$u" '.panel_urls[$k]=$u' && ok '面板下载链接已保存（用于脚本手动/定时更新）'; [[ $kind != official ]] || info '官方原生自动更新仍使用 config.json 内的 download_url';; 3) choose_panel || return 1; settings_write --arg k "${path##*/}" 'del(.panel_urls[$k])' && ok '已恢复配置中的链接';; 4) show_defaults;; 5) network_policy_menu;; esac; }
 autostart(){ local a; printf '  当前状态：%s\n\n' "$(systemctl is-enabled sing-box 2>/dev/null || true)"; ui_item 1 '开启开机自启'; ui_item 2 '关闭开机自启'; ui_item 0 '返回'; read -r -p '请选择: ' a; case $a in 1) if [[ -e $HOLD || ! -s $CFG ]]; then err '请先使用菜单 02 导入有效配置并通过运行检测'; return 1; fi; systemctl enable sing-box && ok '已开启开机自启' ;; 2) systemctl disable sing-box && ok '已关闭开机自启';; esac; }
-logs(){ local a; ui_item 1 '查看最近 100 行'; ui_item 2 '实时日志（Ctrl+C 返回）'; ui_item 0 '返回'; read -r -p '请选择: ' a; case $a in 1) journalctl -u sing-box -n 100 --no-pager -o cat;; 2) journalctl -u sing-box -n 50 -f -o cat;; esac; }
+logs(){
+    local a
+    ui_item 1 '最近 50 行'
+    ui_item 2 '最近 100 行'
+    ui_item 3 '最近 500 行'
+    ui_item 4 '实时运行日志（Ctrl+C 返回）'
+    ui_item 5 '今日运行日志'
+    ui_item 6 '错误与警告日志'
+    ui_item 7 '内核安装日志'
+    ui_item 8 '配置定时更新日志'
+    ui_item 9 '面板定时更新日志'
+    ui_item 0 '返回'
+    read -r -p '请选择: ' a || return 0
+    case $a in
+        1) journalctl -u sing-box -n 50 --no-pager -o cat;;
+        2) journalctl -u sing-box -n 100 --no-pager -o cat;;
+        3) journalctl -u sing-box -n 500 --no-pager -o cat;;
+        4) journalctl -u sing-box -n 50 -f -o cat;;
+        5) journalctl -u sing-box --since today --no-pager;;
+        6) journalctl -u sing-box -p warning -n 100 --no-pager;;
+        7) if [[ -f $DIR/install.log && ! -L $DIR/install.log ]]; then tail -n 100 "$DIR/install.log"; else info '暂无安装日志'; fi;;
+        8) show_result config; journalctl -u sb-manager-config.service -n 100 --no-pager;;
+        9) journalctl -u 'sb-manager-panel-*.service' -n 100 --no-pager;;
+    esac
+}
+network_diagnostics(){
+    ui_section '服务与网络状态'
+    printf '内核：%s\n' "$(version || true)"
+    systemctl show sing-box.service -p ActiveState -p SubState -p UnitFileState || true
+    sysctl net.ipv4.ip_forward net.ipv6.conf.all.forwarding || true
+    ui_section '路由、网卡和监听端口'
+    ip -brief address || true
+    ip -4 route show default || true
+    ip -6 route show default || true
+    ss -lntup || true
+    ui_section 'DNS 与连通性'
+    if timeout 5s getent ahosts www.baidu.com >/dev/null; then ok 'DNS 解析正常'; else warn 'DNS 解析失败或超时'; fi
+    network_probe '国内网络' 'https://www.baidu.com/' 'https://connect.rom.miui.com/generate_204' || true
+    network_probe '国外网络' 'https://www.gstatic.com/generate_204' 'https://www.cloudflare.com/cdn-cgi/trace' || true
+    if command -v tailscale >/dev/null; then ui_section 'Tailscale'; timeout 5s tailscale status || true; fi
+    info '诊断只读取状态，不修改路由或重启服务'
+}
+self_update(){
+    local tmp base url='https://raw.githubusercontent.com/yeqiu233/config_template/main/sb.sh' found=0 rc=0
+    ask '更新 sb 管理脚本（不更新内核）？' || return 0
+    tmp=$(mktemp /tmp/sb-update.XXXXXXXX) || return 1
+    for base in "$PROXY" https://gh-proxy.org/ ''; do
+        if fetch --max-filesize 2097152 "${base}$url" -o "$tmp" && bash -n "$tmp" && grep -Fq 'sing-box 管理工具' "$tmp"; then found=1; break; fi
+    done
+    if (( ! found )); then rm -f -- "$tmp"; err '无法下载或校验管理脚本'; return 1; fi
+    if cmp -s "$tmp" "$SELF"; then rm -f -- "$tmp"; ok '管理脚本未变化'; return 0; fi
+    bash "$tmp" --install || rc=$?
+    rm -f -- "$tmp"
+    if ((rc==0)); then ok '管理工具已更新，请重新输入 sb'; fi
+    return "$rc"
+}
 init_lock(){
 # /run/lock 可能是共享 sticky 目录；拒绝预置的符号链接、硬链接或非 root 文件。
 [[ -d /run/lock && ! -L /run/lock ]] || { err '/run/lock 不可用'; return 1; }
@@ -706,7 +894,7 @@ ui_section(){ printf '\n  %s%s%s\n' "$B$C" "$1" "$N"; }
 ui_item(){
     local id=$1 label=$2 color=$C
     [[ $id != 0 && $id != 00 ]] || color=$Y
-    [[ $id != 11 ]] || color=$R
+    [[ $id != 99 ]] || color=$R
     printf '  %s%2s%s  %s\n' "$color" "$id" "$N" "$label"
 }
 ui_pair(){
@@ -715,7 +903,7 @@ ui_pair(){
     if ((width<44)); then
         ui_item "$1" "$2"; ui_item "$3" "$4"
     else
-        [[ $1 != 11 ]] || left=$R
+        [[ $1 != 99 ]] || left=$R
         [[ $3 != 00 ]] || right=$Y
         printf '  %s%s%s  %s        %s%s%s  %s\n' "$left" "$1" "$N" "$2" "$right" "$3" "$N" "$4"
     fi
@@ -738,6 +926,8 @@ menu_status(){
         deactivating) service='停止中'; sc=$Y;;
         *) service='未知'; sc=$Y;;
     esac
+    if [[ -e $HOLD ]]; then service='安全停机'; sc=$R
+    elif [[ -z $v ]]; then service='未安装'; sc=$Y; fi
     case $enabled in
         enabled|enabled-runtime) enabled='开启'; ec=$G;;
         disabled|masked) enabled='关闭'; ec=$Y;;
@@ -745,7 +935,7 @@ menu_status(){
     esac
     update=$(config_update_status)
     case $update in 未开启|*未运行*) uc=$Y;; *) uc=$G;; esac
-    if ((width<44 || ${#v}>10)); then
+    if ((width<48 || ${#v}>8)); then
         printf '  内核：%s%s%s\n' "$B" "${v:-未安装}" "$N"
         printf '  服务：%s%s%s    自启：%s%s%s\n' "$sc" "$service" "$N" "$ec" "$enabled" "$N"
     else
@@ -761,15 +951,17 @@ menu_draw(){
     printf '\n'
     menu_status "$1" "$2" "$3" "$width"
     ui_section '内核与配置'
-    ui_pair "$width" 01 '安装升级' 02 '更新配置'
+    ui_pair "$width" 01 '安装升级' 02 '配置管理'
     ui_pair "$width" 03 '自动更新' 04 '默认参数'
     ui_section '服务与维护'
     ui_pair "$width" 05 '开启转发' 06 '重启服务'
     ui_pair "$width" 07 '停止服务' 08 '查看日志'
     ui_pair "$width" 09 '自启管理' 10 '更新面板'
+    ui_section '系统工具'
+    ui_pair "$width" 11 '网络诊断' 12 '脚本更新'
     printf '\n'
     ui_rule "$width"
-    ui_pair "$width" 11 '卸载程序' 00 '退出程序'
+    ui_pair "$width" 99 '卸载程序' 00 '退出程序'
     ui_rule "$width"
 }
 # Uninstall only this manager's units, official Debian package and known files.
@@ -872,7 +1064,7 @@ uninstall_files(){
     for f in /usr/local/sbin/sb /usr/local/sbin/sb-manager /root/sb.sh /usr/local/bin/.sb.previous "$SELF"; do
         uninstall_owned_script "$f" || return 1
     done
-    rm -f -- "$LOCK" || return 1
+    # Retain the runtime lock inode until all existing holders exit.
     hash -r
     if command -v sing-box >/dev/null 2>&1; then warn "仍有非本次软件包管理的内核：$(command -v sing-box)，请手动确认"; fi
     if [[ -e $SELF || -L $SELF ]]; then warn "管理命令仍存在：$SELF，请手动确认"; fi
@@ -900,7 +1092,7 @@ main(){ local a v s e title; while true; do
     read -r -p '  请输入功能编号: ' a || return 0
     case $a in
         1|01) title='01 / 安装升级';;
-        2|02) title='02 / 更新配置';;
+        2|02) title='02 / 配置管理';;
         3|03) title='03 / 自动更新';;
         4|04) title='04 / 默认参数';;
         5|05) title='05 / 开启转发';;
@@ -909,11 +1101,13 @@ main(){ local a v s e title; while true; do
         8|08) title='08 / 查看日志';;
         9|09) title='09 / 自启管理';;
         10) title='10 / 更新面板';;
-        11) title='11 / 卸载程序';;
+        11) title='11 / 网络诊断';;
+        12) title='12 / 脚本更新';;
+        99) title='99 / 卸载程序';;
         *) title='';;
     esac
     if [[ -n $title ]]; then ui_action "$title"; else printf '\n'; fi
-    case $a in 1|01) install_box;; 2|02) locked update_config manual;; 3|03) locked auto_config;; 4|04) locked defaults;; 5|05) locked forwarding;; 6|06) locked restart_box && ok '服务已重启' || err '重启失败，请查看日志';; 7|07) locked systemctl stop sing-box && ok '服务已停止';; 8|08) trap ' : ' INT; (trap 'exit 130' INT; logs); trap - INT;; 9|09) locked autostart;; 10) locked panel_menu;; 11) if uninstall_manager; then return 0; fi;; 0|00) return 0;; *) warn '请输入 0 到 11';; esac
+    case $a in 1|01) install_box;; 2|02) locked config_menu;; 3|03) locked auto_config;; 4|04) locked defaults;; 5|05) locked forwarding;; 6|06) locked restart_box && ok '服务已重启' || err '重启失败，请查看日志';; 7|07) locked systemctl stop sing-box && ok '服务已停止';; 8|08) trap ' : ' INT; (trap 'exit 130' INT; logs); trap - INT;; 9|09) locked autostart;; 10) locked panel_menu;; 11) network_diagnostics;; 12) if self_update; then return 0; fi;; 99) if uninstall_manager; then return 0; fi;; 0|00) return 0;; *) warn '请输入 00 到 12 或 99';; esac
     printf '\n'; read -r -p '  按 Enter 返回主菜单... ' a || return 0
  done; }
 [[ $EUID == 0 ]] || { err '请使用 root 用户运行'; exit 1; }
