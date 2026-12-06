@@ -583,7 +583,7 @@
         {
           "action": "include",
           "keywords": [
-            "🇺🇸|\\bUS\\b|\\bUSA\\b|美国|美|United States"
+            "🇺🇸|(?:^|[^A-Za-z])[Uu][Ss][Aa]?(?=$|[^A-Za-z])|美国|美國|美西|美东|美東|美中|[Uu][Nn][Ii][Tt][Ee][Dd][ _-]+[Ss][Tt][Aa][Tt][Ee][Ss]|(?:^|[\\s_\\-\\[\\]()【】|])美(?=$|[\\s_\\-\\[\\]()【】|0-9])"
           ]
         }
       ]
@@ -598,7 +598,7 @@
         {
           "action": "include",
           "keywords": [
-            "🇸🇬|\\bSG\\b|新加坡|Singapore|坡西"
+            "🇸🇬|(?:^|[^A-Za-z])[Ss][Gg](?=$|[^A-Za-z])|新加坡|[Ss][Ii][Nn][Gg][Aa][Pp][Oo][Rr][Ee]|坡西|狮城|獅城"
           ]
         }
       ]
