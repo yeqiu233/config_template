@@ -62,14 +62,6 @@
       },
       {
         "domain_suffix": [
-          "ts.net"
-        ],
-        "disable_optimistic_cache": true,
-        "action": "route",
-        "server": "dns_local"
-      },
-      {
-        "domain_suffix": [
           "tailscale.com",
           "tailscale.io"
         ],
@@ -831,13 +823,6 @@
       {
         "protocol": "dns",
         "action": "hijack-dns"
-      },
-      {
-        "domain_suffix": [
-          "ts.net"
-        ],
-        "action": "route",
-        "outbound": "🎯 全球直连"
       },
       {
         "domain": [
