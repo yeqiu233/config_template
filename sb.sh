@@ -270,7 +270,7 @@ install_box(){
         IFS='|' read -r stable beta <<< "$releases"
     else
         warn '查询失败，未修改配置或服务。'
-        printf '1. 使用备用代理查询\n2. 手动输入版本\n0. 返回\n'
+        ui_item 1 '使用备用代理查询'; ui_item 2 '手动输入版本'; ui_item 0 '返回'
         read -r -p '请选择: ' choice || return 0
         case $choice in
             1) base=https://gh-proxy.org/; if releases=$(release_query "$base"); then IFS='|' read -r stable beta <<< "$releases"; else warn '备用代理查询失败，仍可手动指定版本'; fi;;
@@ -279,7 +279,7 @@ install_box(){
         esac
     fi
     printf '\n当前安装版本：%s\n稳定版（%s）：%s\n测试版（%s）：%s\n\n' "${cur:-未安装}" "$source" "${stable:-未获取}" "$source" "${beta:-未获取}"
-    printf '1. 安装稳定版\n2. 安装测试版\n3. 手动指定版本\n0. 返回\n'
+    ui_item 1 '安装稳定版'; ui_item 2 '安装测试版'; ui_item 3 '手动指定版本'; ui_item 0 '返回'
     read -r -p '请选择: ' choice || return 0
     case $choice in
         1) target=$stable;; 2) target=$beta;;
@@ -484,7 +484,7 @@ config_schedule_show(){
 }
 auto_config(){
     local a n t
-    printf '1. 设置每日更新\n2. 指定更新时间\n3. 自动更新状态\n4. 关闭自动更新\n0. 返回\n'
+    ui_item 1 '设置每日更新'; ui_item 2 '指定更新时间'; ui_item 3 '自动更新状态'; ui_item 4 '关闭自动更新'; ui_item 0 '返回'
     read -r -p '请选择: ' a || return 0
     case $a in
         1) n=1;;
@@ -648,9 +648,9 @@ panel_menu(){
     choose_panel || return 1
     printf '\n%s%s%s\n' "$B" "$name" "$N"
     if [[ $kind == official ]]; then case $(official_state) in on) info '原生自动更新：开启';; off) info '原生自动更新：关闭（静态文件）';; pending) info '原生自动更新：面板未下载，启动时由原生模块处理';; esac; else if systemctl is-active --quiet "sb-manager-panel-$key.timer" 2>/dev/null; then info '定时自动更新：开启'; elif systemctl is-enabled --quiet "sb-manager-panel-$key.timer" 2>/dev/null; then warn '定时自动更新：已启用，未运行'; else info '定时自动更新：未开启'; fi; fi
-    printf '1. 手动更新\n2. 关闭自动更新\n3. 开启自动更新\n'
-    [[ $kind != official ]] || printf '4. 查找更新文件\n'
-    printf '0. 返回\n'
+    ui_item 1 '手动更新'; ui_item 2 '关闭自动更新'; ui_item 3 '开启自动更新'
+    [[ $kind != official ]] || ui_item 4 '查找更新文件'
+    ui_item 0 '返回'
     read -r -p '请选择: ' a
     case $a in
         1) panel_update manual;;
@@ -670,9 +670,9 @@ show_defaults(){
         printf '%s: %s\n' "${path##*/}" "$source"
     done < <(panels)
 }
-defaults(){ local a u kind name rawpath source idx path key; printf '1. 设置 Sub-Store 链接\n2. 设置面板下载链接\n3. 恢复面板下载链接\n4. 查看当前设置信息\n0. 返回\n'; read -r -p '请选择: ' a; case $a in 1) set_sub;; 2) choose_panel || return 1; read -r -p '面板下载链接（回车取消）: ' u; [[ -n $u ]] || return 0; url_ok "$u" || { err '链接无效'; return 1; }; settings_write --arg k "${path##*/}" --arg u "$u" '.panel_urls[$k]=$u' && ok '面板下载链接已保存（用于脚本手动/定时更新）'; [[ $kind != official ]] || info '官方原生自动更新仍使用 config.json 内的 download_url';; 3) choose_panel || return 1; settings_write --arg k "${path##*/}" 'del(.panel_urls[$k])' && ok '已恢复配置中的链接';; 4) show_defaults;; esac; }
-autostart(){ local a; printf '当前状态: %s\n1. 开启开机自启\n2. 关闭开机自启\n0. 返回\n' "$(systemctl is-enabled sing-box 2>/dev/null || true)"; read -r -p '请选择: ' a; case $a in 1) if [[ -e $HOLD || ! -s $CFG ]]; then err '请先使用菜单 02 导入有效配置并通过运行检测'; return 1; fi; systemctl enable sing-box && ok '已开启开机自启' ;; 2) systemctl disable sing-box && ok '已关闭开机自启';; esac; }
-logs(){ local a; printf '1. 查看最近 100 行\n2. 实时日志（Ctrl+C 返回）\n0. 返回\n'; read -r -p '请选择: ' a; case $a in 1) journalctl -u sing-box -n 100 --no-pager -o cat;; 2) journalctl -u sing-box -n 50 -f -o cat;; esac; }
+defaults(){ local a u kind name rawpath source idx path key; ui_item 1 '设置 Sub-Store 链接'; ui_item 2 '设置面板下载链接'; ui_item 3 '恢复面板下载链接'; ui_item 4 '查看当前设置信息'; ui_item 0 '返回'; read -r -p '请选择: ' a; case $a in 1) set_sub;; 2) choose_panel || return 1; read -r -p '面板下载链接（回车取消）: ' u; [[ -n $u ]] || return 0; url_ok "$u" || { err '链接无效'; return 1; }; settings_write --arg k "${path##*/}" --arg u "$u" '.panel_urls[$k]=$u' && ok '面板下载链接已保存（用于脚本手动/定时更新）'; [[ $kind != official ]] || info '官方原生自动更新仍使用 config.json 内的 download_url';; 3) choose_panel || return 1; settings_write --arg k "${path##*/}" 'del(.panel_urls[$k])' && ok '已恢复配置中的链接';; 4) show_defaults;; esac; }
+autostart(){ local a; printf '  当前状态：%s\n\n' "$(systemctl is-enabled sing-box 2>/dev/null || true)"; ui_item 1 '开启开机自启'; ui_item 2 '关闭开机自启'; ui_item 0 '返回'; read -r -p '请选择: ' a; case $a in 1) if [[ -e $HOLD || ! -s $CFG ]]; then err '请先使用菜单 02 导入有效配置并通过运行检测'; return 1; fi; systemctl enable sing-box && ok '已开启开机自启' ;; 2) systemctl disable sing-box && ok '已关闭开机自启';; esac; }
+logs(){ local a; ui_item 1 '查看最近 100 行'; ui_item 2 '实时日志（Ctrl+C 返回）'; ui_item 0 '返回'; read -r -p '请选择: ' a; case $a in 1) journalctl -u sing-box -n 100 --no-pager -o cat;; 2) journalctl -u sing-box -n 50 -f -o cat;; esac; }
 init_lock(){
 # /run/lock 可能是共享 sticky 目录；拒绝预置的符号链接、硬链接或非 root 文件。
 [[ -d /run/lock && ! -L /run/lock ]] || { err '/run/lock 不可用'; return 1; }
@@ -685,41 +685,92 @@ locked(){
     init_lock || return 1
     ( flock -n 9 || { err '已有管理任务正在执行，请稍后重试'; exit 1; }; init_runtime && "$@" ) 9<"$LOCK"
 }
-status_width(){
-    local LC_ALL=C.UTF-8 str=$1 ch i w=0
-    for ((i=0;i<${#str};i++)); do
-        ch=${str:i:1}; if [[ $ch == [$'\x01'-$'\x7f'] ]]; then ((w+=1)); else ((w+=2)); fi
-    done
-    printf '%s' "$w"
-}
-status_pad(){ local n; n=$(($1-$(status_width "$2"))); ((n>=2)) || n=2; printf '%*s' "$n" ''; }
-menu_status(){
-    local v=$1 service=$2 enabled=$3 a b sc ec update
-    case $service in active) service='运行中'; sc=$G;; inactive) service='已停止'; sc=$Y;; failed) service='异常'; sc=$R;; *) service='未知'; sc=$Y;; esac
-    case $enabled in enabled|enabled-runtime) enabled='开启'; ec=$G;; disabled|masked) enabled='关闭'; ec=$Y;; *) enabled='未知'; ec=$Y;; esac
-    a="版本：${v:-未安装}"; b="服务：$service"
-    update=$(config_update_status)
-    # 固定列宽；超长预发行版本号单独显示，防止挤乱状态栏。
-    if (( $(status_width "$a") > 14 )); then
-        printf '  %s\n  服务：%s%s%s%s自启：%s%s%s\n' "$a" "$sc" "$service" "$N" "$(status_pad 14 "$b")" "$ec" "$enabled" "$N"
-    else
-        printf '  %s%s服务：%s%s%s%s自启：%s%s%s\n' "$a" "$(status_pad 16 "$a")" "$sc" "$service" "$N" "$(status_pad 14 "$b")" "$ec" "$enabled" "$N"
+# Shared terminal presentation. Preserve plain output for non-interactive jobs.
+ui_columns(){
+    local width=${COLUMNS:-}
+    if [[ ! $width =~ ^[1-9][0-9]{0,3}$ ]]; then
+        width=80
+        if [[ -t 1 && -n $N ]] && command -v tput >/dev/null; then
+            width=$(tput cols 2>/dev/null) || width=80
+        fi
     fi
-    printf '  更新：%s\n' "$update"
+    [[ $width =~ ^[1-9][0-9]{0,3}$ ]] || width=80
+    printf '%s' "$width"
+}
+ui_rule(){
+    local width=${1:-42} rule='------------------------------------------'
+    ((width<=42)) || width=42
+    printf '%s%s%s\n' "$C" "${rule:0:width}" "$N"
+}
+ui_section(){ printf '\n  %s%s%s\n' "$B$C" "$1" "$N"; }
+ui_item(){
+    local id=$1 label=$2 color=$C
+    [[ $id != 0 && $id != 00 ]] || color=$Y
+    [[ $id != 11 ]] || color=$R
+    printf '  %s%2s%s  %s\n' "$color" "$id" "$N" "$label"
+}
+ui_pair(){
+    local width=$1 left=$C right=$C
+    shift
+    if ((width<44)); then
+        ui_item "$1" "$2"; ui_item "$3" "$4"
+    else
+        [[ $1 != 11 ]] || left=$R
+        [[ $3 != 00 ]] || right=$Y
+        printf '  %s%s%s  %s        %s%s%s  %s\n' "$left" "$1" "$N" "$2" "$right" "$3" "$N" "$4"
+    fi
+}
+ui_action(){
+    local width; width=$(ui_columns)
+    printf '\n'
+    ui_rule "$width"
+    printf '  %s%s%s\n' "$B$C" "$1" "$N"
+    ui_rule "$width"
+    printf '\n'
+}
+menu_status(){
+    local v=$1 service=$2 enabled=$3 width=$4 sc ec update uc
+    case $service in
+        active) service='运行中'; sc=$G;;
+        inactive) service='已停止'; sc=$Y;;
+        failed) service='异常'; sc=$R;;
+        activating) service='启动中'; sc=$Y;;
+        deactivating) service='停止中'; sc=$Y;;
+        *) service='未知'; sc=$Y;;
+    esac
+    case $enabled in
+        enabled|enabled-runtime) enabled='开启'; ec=$G;;
+        disabled|masked) enabled='关闭'; ec=$Y;;
+        *) enabled='未知'; ec=$Y;;
+    esac
+    update=$(config_update_status)
+    case $update in 未开启|*未运行*) uc=$Y;; *) uc=$G;; esac
+    if ((width<44 || ${#v}>10)); then
+        printf '  内核：%s%s%s\n' "$B" "${v:-未安装}" "$N"
+        printf '  服务：%s%s%s    自启：%s%s%s\n' "$sc" "$service" "$N" "$ec" "$enabled" "$N"
+    else
+        printf '  内核：%s%s%s  服务：%s%s%s  自启：%s%s%s\n' "$B" "${v:-未安装}" "$N" "$sc" "$service" "$N" "$ec" "$enabled" "$N"
+    fi
+    printf '  更新：%s%s%s\n' "$uc" "$update" "$N"
 }
 menu_draw(){
-    local i accent='' title='' reset="$N" rule='──────────────────────────────────────────'
-    local -a names=('安装升级' '更新配置' '自动更新' '默认参数' '开启转发' '重启服务' '停止服务' '查看日志' '自启管理' '更新面板')
-    if [[ -n $N ]]; then accent=$'\e[1;96m'; title=$'\e[1;97;44m'; fi
-    printf '%s%s%s\n' "$accent" "$rule" "$reset"
-    printf '%s          sing-box 管理工具               %s\n' "$title" "$reset"
-    printf '%s%s%s\n\n' "$accent" "$rule" "$reset"
-    menu_status "$1" "$2" "$3"
-    printf '\n%s── 功能菜单 ──────────────────────────────%s\n\n' "$accent" "$reset"
-    for ((i=0;i<10;i+=2)); do
-        printf '  %s%02d%s  %s        %s%02d%s  %s\n' "$accent" "$((i+1))" "$reset" "${names[i]}" "$accent" "$((i+2))" "$reset" "${names[i+1]}"
-    done
-    printf '  %s11%s  卸载程序        %s00%s  退出\n\n%s%s%s\n' "$R" "$reset" "$Y" "$reset" "$accent" "$rule" "$reset"
+    local width; width=$(ui_columns)
+    ui_rule "$width"
+    printf '  %ssing-box 管理工具%s\n' "$B$C" "$N"
+    ui_rule "$width"
+    printf '\n'
+    menu_status "$1" "$2" "$3" "$width"
+    ui_section '内核与配置'
+    ui_pair "$width" 01 '安装升级' 02 '更新配置'
+    ui_pair "$width" 03 '自动更新' 04 '默认参数'
+    ui_section '服务与维护'
+    ui_pair "$width" 05 '开启转发' 06 '重启服务'
+    ui_pair "$width" 07 '停止服务' 08 '查看日志'
+    ui_pair "$width" 09 '自启管理' 10 '更新面板'
+    printf '\n'
+    ui_rule "$width"
+    ui_pair "$width" 11 '卸载程序' 00 '退出程序'
+    ui_rule "$width"
 }
 # Uninstall only this manager's units, official Debian package and known files.
 uninstall_unit_name(){ [[ $1 =~ ^sb-manager-(config|panel-[a-f0-9]{16}|network-guard)\.(service|timer)$ ]]; }
@@ -842,14 +893,28 @@ uninstall_manager(){
     # Do not call init_runtime: uninstall must also work if config is missing or invalid.
     ( flock -n 9 || { err '其他管理任务正在运行，请稍后重试'; exit 1; }; uninstall_files ) 9<"$LOCK"
 }
-main(){ local a v s e; while true; do
-    [[ ! -t 1 ]] || printf '\033[2J\033[H'
+main(){ local a v s e title; while true; do
+    [[ -z $N ]] || printf '\033[2J\033[H'
     v=$(version) || v=''; s=$(timeout 2s systemctl is-active sing-box 2>/dev/null || true); e=$(timeout 2s systemctl is-enabled sing-box 2>/dev/null || true)
     menu_draw "$v" "$s" "$e"
     read -r -p '  请输入功能编号: ' a || return 0
-    printf '\n'
+    case $a in
+        1|01) title='01 / 安装升级';;
+        2|02) title='02 / 更新配置';;
+        3|03) title='03 / 自动更新';;
+        4|04) title='04 / 默认参数';;
+        5|05) title='05 / 开启转发';;
+        6|06) title='06 / 重启服务';;
+        7|07) title='07 / 停止服务';;
+        8|08) title='08 / 查看日志';;
+        9|09) title='09 / 自启管理';;
+        10) title='10 / 更新面板';;
+        11) title='11 / 卸载程序';;
+        *) title='';;
+    esac
+    if [[ -n $title ]]; then ui_action "$title"; else printf '\n'; fi
     case $a in 1|01) install_box;; 2|02) locked update_config manual;; 3|03) locked auto_config;; 4|04) locked defaults;; 5|05) locked forwarding;; 6|06) locked restart_box && ok '服务已重启' || err '重启失败，请查看日志';; 7|07) locked systemctl stop sing-box && ok '服务已停止';; 8|08) trap ' : ' INT; (trap 'exit 130' INT; logs); trap - INT;; 9|09) locked autostart;; 10) locked panel_menu;; 11) if uninstall_manager; then return 0; fi;; 0|00) return 0;; *) warn '请输入 0 到 11';; esac
-    printf '\n'; read -r -p '按回车返回主菜单……' a || return 0
+    printf '\n'; read -r -p '  按 Enter 返回主菜单... ' a || return 0
  done; }
 [[ $EUID == 0 ]] || { err '请使用 root 用户运行'; exit 1; }
 init_runtime(){
