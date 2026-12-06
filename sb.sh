@@ -117,7 +117,9 @@ network_pass(){
 }
 network_policy_menu(){
     local a p
-    printf '当前策略：%s\n' "$(network_policy)"
+    local current
+    case $(network_policy) in both) current='严格';; cn) current='国内';; *) current='宽松';; esac
+    printf '当前策略：%s\n' "$current"
     ui_item 1 '宽松：任一网络通过（默认）'
     ui_item 2 '严格：国内及国外均通过'
     ui_item 3 '国内：仅要求国内通过'
@@ -305,7 +307,7 @@ install_box(){
     [[ $target =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)(\.[0-9]+)?)?$ ]] || { err '版本无效或未获取，请使用手动指定版本'; return 1; }
     [[ $cur != "$target" ]] || { ok '已经是所选版本'; return 0; }
     warn '仅安装内核：下载成功后停止现有服务，安装后保持停止并关闭自启。若通过此内核的 Tailscale 连接，请先切换到本地控制台。'
-    if [[ -n $cur ]] && dpkg --compare-versions "$target" lt "$cur"; then
+    if [[ -n $cur ]] && dpkg --compare-versions "${target/-/~}" lt "${cur/-/~}"; then
         warn "降级：$cur -> $target，现有配置可能不兼容"
         ask '确认降级？' || return 0
     fi
@@ -314,7 +316,7 @@ install_box(){
 }
 install_selected(){
     local target=$1 base=$2 log tmp status=0 arch package url had=0 save='' state
-    need dpkg dpkg-deb dpkg-query curl systemctl || return 1
+    need dpkg dpkg-deb dpkg-query curl systemctl sha256sum tar jq || return 1
     check_layout || return 1
     if guard_pending; then err '上一次网络保护任务尚未结束，请稍后重试'; return 1; fi
     if [[ -e $CFG ]]; then
@@ -328,7 +330,14 @@ install_selected(){
     url="https://github.com/SagerNet/sing-box/releases/download/v${target}/sing-box_${target}_linux_${arch}.deb"
     atomic_text "$log" '' || { rm -rf -- "$tmp"; return 1; }
     info '正在下载官方内核安装包（此时不停止现有服务）……'
-    local candidate found=0 pkgver audit
+    local candidate found=0 pkgver audit digest='' sum asset
+    asset="sing-box_${target}_linux_${arch}.deb"
+    # Use official GitHub API metadata over HTTPS, not a digest from a download mirror.
+    digest=$(curl -q -4 -fsSL --connect-timeout 4 --max-time 8 --max-filesize 4194304 --proto '=https' --proto-redir '=https' \
+        "https://api.github.com/repos/SagerNet/sing-box/releases/tags/v$target" 2>/dev/null |
+        jq -r --arg asset "$asset" '[.assets[]? | select(.name==$asset) | .digest // empty] | first // empty' 2>/dev/null) || digest=''
+    [[ $digest =~ ^sha256:[0-9a-fA-F]{64}$ ]] || digest=''
+    [[ -z $digest ]] || info '已获取官方 SHA-256 摘要，将校验下载文件'
     audit=$(dpkg --audit 2>&1) || { rm -rf -- "$tmp"; err '无法检查 dpkg 状态'; return 1; }
     if [[ -n $audit ]]; then
         printf '%s\n' "$audit"; rm -rf -- "$tmp"; err '请先处理未完成的软件包事务'; return 1
@@ -340,9 +349,16 @@ install_selected(){
         info "下载源：${candidate:-GitHub 直连}"
         rm -f -- "$package"
         if [[ -t 1 ]]; then
-            curl -q -4 -fL --progress-bar --connect-timeout 8 --max-time 180 --retry 0 --proto '=https' --proto-redir '=https' "${candidate}$url" -o "$package" || continue
+            curl -q -4 -fL --progress-bar --connect-timeout 8 --max-time 180 --max-filesize 268435456 --retry 0 --proto '=https' --proto-redir '=https' "${candidate}$url" -o "$package" || continue
         else
-            curl -q -4 -fsSL --connect-timeout 8 --max-time 180 --retry 0 --proto '=https' --proto-redir '=https' "${candidate}$url" -o "$package" >> "$log" 2>&1 || continue
+            curl -q -4 -fsSL --connect-timeout 8 --max-time 180 --max-filesize 268435456 --retry 0 --proto '=https' --proto-redir '=https' "${candidate}$url" -o "$package" >> "$log" 2>&1 || continue
+        fi
+        if [[ -n $digest ]]; then
+            sum=$(sha256sum "$package") || continue
+            if [[ ${sum%% *} != "${digest#sha256:}" ]]; then
+                warn '安装包 SHA-256 不匹配，已拒绝此文件'
+                continue
+            fi
         fi
         pkgver=$(dpkg-deb -f "$package" Version 2>>"$log") || continue
         if [[ $(dpkg-deb -f "$package" Package 2>>"$log") == sing-box &&
@@ -356,7 +372,13 @@ install_selected(){
     if (( ! found )); then
         tail -n 10 "$log"; rm -rf -- "$tmp"; err '下载失败或软件包不匹配，未停止服务'; return 1
     fi
-    info "安装包结构检查通过：$pkgver / $arch（未验证官方签名）"
+    info "安装包结构检查通过：$pkgver / $arch"
+    if [[ -n $digest ]]; then
+        ok '官方发布资产 SHA-256 校验通过（非数字签名）'
+    else
+        warn '未取得官方 SHA-256 摘要，当前仅完成包结构、版本和架构校验，无法确认下载文件来源完整性'
+        ask '仍然安装？' || { rm -rf -- "$tmp"; return 0; }
+    fi
     if ((had)); then
         save="$tmp/config.previous"
         if ! cp -- "$CFG" "$save"; then rm -rf -- "$tmp"; err '无法暂存原配置，取消安装'; return 1; fi
@@ -849,13 +871,17 @@ network_diagnostics(){
 }
 self_update(){
     local tmp base url='https://raw.githubusercontent.com/yeqiu233/config_template/main/sb.sh' found=0 rc=0
-    ask '更新 sb 管理脚本（不更新内核）？' || return 0
+    ask '更新 sb 管理脚本（不更新内核）？' || return 2
     tmp=$(mktemp /tmp/sb-update.XXXXXXXX) || return 1
-    for base in "$PROXY" https://gh-proxy.org/ ''; do
+    for base in '' "$PROXY" https://gh-proxy.org/; do
         if fetch --max-filesize 2097152 "${base}$url" -o "$tmp" && bash -n "$tmp" && grep -Fq 'sing-box 管理工具' "$tmp"; then found=1; break; fi
     done
     if (( ! found )); then rm -f -- "$tmp"; err '无法下载或校验管理脚本'; return 1; fi
-    if cmp -s "$tmp" "$SELF"; then rm -f -- "$tmp"; ok '管理脚本未变化'; return 0; fi
+    if cmp -s "$tmp" "$SELF"; then rm -f -- "$tmp"; ok '管理脚本未变化'; return 2; fi
+    if [[ -n $base ]]; then
+        warn "直连不可用，脚本由第三方下载代理提供：$base，语法检查不能验证源码真实性"
+        ask '确认信任此下载源并以 root 安装？' || { rm -f -- "$tmp"; return 2; }
+    fi
     bash "$tmp" --install || rc=$?
     rm -f -- "$tmp"
     if ((rc==0)); then ok '管理工具已更新，请重新输入 sb'; fi
