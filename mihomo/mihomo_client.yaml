@@ -67,7 +67,9 @@ dns:
   fake-ip-range: 198.18.0.1/15
   fake-ip-filter-mode: rule
   fake-ip-filter:
-    # 本地、Tailscale、国内关键业务优先返回真实地址。
+    # Tailscale 官网及更新专项域名优先使用 FakeIP，其余组网域名保持真实地址。
+    - 'RULE-SET,tailscale_proxy_domain,fake-ip'
+    # 本地、其他 Tailscale、国内关键业务优先返回真实地址。
     - 'RULE-SET,local_domain,real-ip'
     - 'RULE-SET,private_domain,real-ip'
     - 'RULE-SET,tailscale_domain,real-ip'
@@ -114,6 +116,9 @@ dns:
   nameserver-policy:
     # 本地 DNS 必须能解析局域网域名；若系统 DNS 指回 Mihomo，改成真实 LAN DNS 地址。
     # MagicDNS 需要系统已接入 Tailscale DNS 或配置可达的内网 DNS。
+    'rule-set:tailscale_proxy_domain':
+      - 'https://1.1.1.1/dns-query#🚀 默认代理'
+      - 'https://8.8.8.8/dns-query#🚀 默认代理'
     'rule-set:local_domain,private_domain':
       - system
     'rule-set:tailscale_domain,dashboard_domain':
@@ -181,12 +186,13 @@ proxy-groups:
   - {name: '🌐 全部节点', type: 'select', include-all: true, empty-fallback: REJECT, exclude-filter: '(?i)网站|网址|地址|剩余|流量重置|过期|到期|有效期|套餐|公告|官网|直连|direct|群组|客服|重置', exclude-type: 'Direct|Reject|Pass'}
 # ==================== 路由规则（自上而下） ====================
 # 注意：特定业务分组 > IP 专项 > 国内 IP > 宽泛国外域名 > 兜底。
-# 不在开头全局禁止 UDP/443，只对指定国外服务的 UDP/443 拦截。
+# 不全局禁止 UDP/443，仅对购物类及指定国外服务拦截（近似 QUIC 屏蔽）。
 rules:
-  # 1. 局域网/Tailscale，不受可切换的国内策略组影响。
+  # 1. 局域网/Tailscale：组网硬直连，官网及更新专项域名走默认代理。
   # 此处 no-resolve 仅针对已经有目标 IP 的流量，避免抢先解析全部域名。
   - 'RULE-SET,private_ip,DIRECT,no-resolve'
   - 'RULE-SET,local_domain,DIRECT'
+  - 'RULE-SET,tailscale_proxy_domain,🚀 默认代理'
   - 'RULE-SET,private_domain,DIRECT'
   - 'RULE-SET,tailscale_domain,DIRECT'
   - 'RULE-SET,dashboard_domain,DIRECT'
@@ -196,12 +202,14 @@ rules:
   - 'RULE-SET,wechat_domain,DIRECT'
   - 'RULE-SET,payment_domain,DIRECT'
   - 'RULE-SET,bank_domain,DIRECT'
+  # 仅购物类 UDP/443 拒绝，必须先于购物类直连规则。
+  - 'AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,shopping_domain)),REJECT'
   - 'RULE-SET,shopping_domain,DIRECT'
   - 'RULE-SET,media_domain,DIRECT'
   - 'RULE-SET,life_domain,DIRECT'
   - 'RULE-SET,office_domain,DIRECT'
   # 3. 仅国外指定服务 UDP/443：近似 sing-box 的按服务 QUIC 拦截。
-  - 'AND,((NETWORK,udp),(DST-PORT,443),(OR,((RULE-SET,youtube_domain),(RULE-SET,google_domain),(RULE-SET,ai),(RULE-SET,tiktok_domain),(RULE-SET,netflix_domain),(RULE-SET,google_special_domain)))),REJECT-DROP'
+  - 'AND,((NETWORK,udp),(DST-PORT,443),(OR,((RULE-SET,youtube_domain),(RULE-SET,google_domain),(RULE-SET,ai),(RULE-SET,tiktok_domain),(RULE-SET,netflix_domain),(RULE-SET,google_special_domain)))),REJECT'
   # 4. BT：本机进程 + 公共 Tracker；不按任意端口一刀切。
   - 'PROCESS-NAME-REGEX,(?i)^(qbittorrent(-nox)?|transmission(-daemon|-gtk|-qt)?|aria2c|utorrent|bittorrent|bitcomet|deluge(d|-gtk)?|tixati|vuze)(\.exe)?$,🌏 BT下载'
   - 'RULE-SET,tracker_domain,🌏 BT下载'
@@ -284,6 +292,15 @@ rule-providers:
       - '+.in-addr.arpa'
       - '+.ip6.arpa'
       - 'localhost'
+  tailscale_proxy_domain:
+    type: inline
+    behavior: domain
+    payload:
+      - 'tailscale.com'
+      - 'www.tailscale.com'
+      - 'console.tailscale.com'
+      - 'pkgs.tailscale.com'
+      - 'status.tailscale.com'
   tailscale_domain:
     type: inline
     behavior: domain
