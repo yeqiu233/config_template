@@ -15,6 +15,7 @@
     ],
     "rules": [
       {"action": "route-options", "remove_client_subnet": true},
+      {"query_type": ["AAAA"], "action": "predefined", "rcode": "NOERROR"},
       {"domain": ["tailscale.com", "www.tailscale.com", "console.tailscale.com", "pkgs.tailscale.com", "status.tailscale.com"], "action": "route", "server": "dns_proxy"},
       {"domain_suffix": ["tailscale.com", "tailscale.io"], "action": "route", "server": "dns_direct", "disable_optimistic_cache": true},
       {"preferred_by": "dns_local", "disable_optimistic_cache": true, "action": "route", "server": "dns_local"},
