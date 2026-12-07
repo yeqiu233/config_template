@@ -399,8 +399,10 @@
       "auto_route": true,
       "auto_redirect": false,
       "dns_mode": "hijack",
-      "strict_route": true,
+      "strict_route": false,
       "route_exclude_address": [
+        "127.0.0.0/8",
+        "::1/128",
         "100.64.0.0/10",
         "192.168.0.0/16",
         "fd7a:115c:a1e0::/48"
@@ -657,6 +659,14 @@
     },
     "default_http_client": "http_direct",
     "rules": [
+      {
+        "ip_cidr": [
+          "127.0.0.0/8",
+          "::1/128"
+        ],
+        "action": "route",
+        "outbound": "🎯 全球直连"
+      },
       {
         "port": 53,
         "action": "hijack-dns"
