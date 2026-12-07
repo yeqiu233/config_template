@@ -790,17 +790,6 @@
         "outbound": "🎯 全球直连"
       },
       {
-        "protocol": "quic",
-        "domain": [
-          "tailscale.com",
-          "www.tailscale.com",
-          "console.tailscale.com",
-          "pkgs.tailscale.com",
-          "status.tailscale.com"
-        ],
-        "action": "reject"
-      },
-      {
         "domain": [
           "tailscale.com",
           "www.tailscale.com",
