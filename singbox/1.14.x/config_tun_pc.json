@@ -50,6 +50,13 @@
         "remove_client_subnet": true
       },
       {
+        "query_type": [
+          "AAAA"
+        ],
+        "action": "predefined",
+        "rcode": "NOERROR"
+      },
+      {
         "clash_mode": "direct",
         "domain": [
           "tailscale.com",
