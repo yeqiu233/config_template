@@ -427,7 +427,8 @@
     "cache_capacity": 8192,
     "timeout": "5s",
     "optimistic": {
-      "enabled": false
+      "enabled": true,
+      "timeout": "30m"
     },
     "reverse_mapping": true
   },
@@ -1399,7 +1400,7 @@
       "enabled": true,
       "path": "cache.db",
       "store_fakeip": true,
-      "store_dns": false
+      "store_dns": true
     }
   }
 }
