@@ -120,6 +120,7 @@ dns:
     - 'RULE-SET,private_domain,real-ip'
     - 'RULE-SET,tailscale_domain,real-ip'
     - 'RULE-SET,dashboard_domain,real-ip'
+    - 'RULE-SET,tencent_meeting_domain,real-ip'
     - 'RULE-SET,wechat_domain,real-ip'
     - 'RULE-SET,payment_domain,real-ip'
     - 'RULE-SET,bank_domain,real-ip'
@@ -160,6 +161,13 @@ dns:
     - 'https://120.53.53.53/dns-query#DIRECT'
   direct-nameserver-follow-policy: true
   nameserver-policy:
+    # 精确域名例外优先于后面的宽泛规则集，确保腾讯会议 IM 和 Windows 时间同步使用国内 DNS。
+    'shortconn.im.qcloud.com':
+      - 'https://223.5.5.5/dns-query#DIRECT'
+      - 'https://120.53.53.53/dns-query#DIRECT'
+    'time.windows.com':
+      - 'https://223.5.5.5/dns-query#DIRECT'
+      - 'https://120.53.53.53/dns-query#DIRECT'
     # 本地 DNS 必须能解析局域网域名；若系统 DNS 指回 Mihomo，改成真实 LAN DNS 地址。
     # MagicDNS 需要系统已接入 Tailscale DNS 或配置可达的内网 DNS。
     'rule-set:tailscale_proxy_domain':
@@ -244,7 +252,9 @@ rules:
   - 'RULE-SET,dashboard_domain,DIRECT'
   # 可在此添加自有 ERP/企业域名硬直连，例如 DOMAIN-SUFFIX,example.com,DIRECT。
   # 若需客户端也返回真实 IP，同时在 DNS fake-ip-filter 前部加入对应 real-ip 规则。
-  # 2. 国内关键应用硬直连；完整继承 sing-box 内嵌域名。
+  # 2. 国内关键应用及系统服务硬直连。
+  - 'RULE-SET,tencent_meeting_domain,DIRECT'
+  - 'DOMAIN,time.windows.com,DIRECT'
   - 'RULE-SET,wechat_domain,DIRECT'
   - 'RULE-SET,payment_domain,DIRECT'
   - 'RULE-SET,bank_domain,DIRECT'
@@ -367,6 +377,11 @@ rule-providers:
     payload:
       - '+.services.googleapis.cn'
       - '+.xn--ngstr-lra8j.com'
+  tencent_meeting_domain:
+    type: inline
+    behavior: domain
+    payload:
+      - 'shortconn.im.qcloud.com'
   wechat_domain:
     type: inline
     behavior: domain
@@ -504,7 +519,6 @@ rule-providers:
       - 'stun.nextcloud.com'
       - 'time.google.com'
       - 'time.cloudflare.com'
-      - 'time.windows.com'
       - 'connectivitycheck.gstatic.com'
       - 'connectivitycheck.android.com'
       - 'clients3.google.com'
@@ -517,6 +531,7 @@ rule-providers:
     type: inline
     behavior: domain
     payload:
+      - 'time.windows.com'
       - '+.services.googleapis.cn'
       - '+.xn--ngstr-lra8j.com'
       - 'time.*.com'
