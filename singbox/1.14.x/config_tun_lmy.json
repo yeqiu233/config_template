@@ -27,8 +27,187 @@
       {"clash_mode": "global", "query_type": ["A", "AAAA"], "rewrite_ttl": 60, "action": "route", "server": "fakeip"},
       {"clash_mode": "global", "query_type": ["HTTPS", "SVCB"], "action": "predefined", "rcode": "NOERROR"},
       {"clash_mode": "global", "action": "route", "server": "dns_global"},
-      {"rule_set": ["cn-app-wechat", "cn-app-payment", "geosite/category-bank-cn"], "disable_optimistic_cache": true, "action": "route", "server": "dns_direct"},
-      {"rule_set": ["cn-app-shopping", "cn-app-media", "cn-app-life", "cn-app-office", "geosite/apple"], "action": "route", "server": "dns_direct"},
+      {
+        "type": "logical",
+        "mode": "or",
+        "rules": [
+          {
+            "rule_set": [
+              "cn-app-critical-extra",
+              "geosite/category-bank-cn"
+            ]
+          },
+          {
+            "type": "logical",
+            "mode": "and",
+            "rules": [
+              {
+                "rule_set": [
+                  "geosite/tencent",
+                  "geosite/alibaba",
+                  "geosite/unionpay"
+                ]
+              },
+              {
+                "rule_set": [
+                  "geosite/category-ai-!cn",
+                  "geosite/youtube",
+                  "geosite/github",
+                  "geosite/google",
+                  "geosite/telegram",
+                  "geosite/tiktok",
+                  "geosite/netflix",
+                  "geosite/apple",
+                  "geosite/onedrive",
+                  "geosite/microsoft",
+                  "geosite/geolocation-!cn",
+                  "geosite/tencent@!cn",
+                  "geosite/alibaba@!cn",
+                  "geosite/jd@!cn",
+                  "geosite/xiaohongshu@!cn",
+                  "geosite/dewu@!cn",
+                  "geosite/bilibili@!cn",
+                  "geosite/iqiyi@!cn",
+                  "geosite/youku@!cn",
+                  "geosite/netease@!cn",
+                  "geosite/sina@!cn",
+                  "geosite/ctrip@!cn",
+                  "geosite/didi@!cn",
+                  "fakeipfilter-!cn"
+                ],
+                "invert": true
+              },
+              {
+                "domain_suffix": [
+                  "aliexpress.com",
+                  "aliexpress-media.com",
+                  "lazada.com",
+                  "lazada.sg",
+                  "lazada.co.id",
+                  "lazada.com.my",
+                  "lazada.co.th",
+                  "lazada.com.ph",
+                  "lazada.vn",
+                  "capcut.com",
+                  "larksuite.com"
+                ],
+                "invert": true
+              }
+            ]
+          }
+        ],
+        "disable_optimistic_cache": true,
+        "action": "route",
+        "server": "dns_direct"
+      },
+      {
+        "type": "logical",
+        "mode": "or",
+        "rules": [
+          {
+            "rule_set": [
+              "cn-app-direct-extra",
+              "geosite/apple"
+            ]
+          },
+          {
+            "type": "logical",
+            "mode": "and",
+            "rules": [
+              {
+                "rule_set": [
+                  "geosite/jd",
+                  "geosite/pinduoduo",
+                  "geosite/xiaohongshu",
+                  "geosite/suning",
+                  "geosite/dewu",
+                  "geosite/smzdm",
+                  "geosite/category-ecommerce@cn",
+                  "geosite/bilibili",
+                  "geosite/iqiyi",
+                  "geosite/youku",
+                  "geosite/netease",
+                  "geosite/douyin",
+                  "geosite/sina",
+                  "geosite/baidu",
+                  "geosite/amap",
+                  "geosite/meituan",
+                  "geosite/ctrip",
+                  "geosite/didi",
+                  "geosite/feishu",
+                  "geosite/kingsoft",
+                  "geosite/dingtalk",
+                  "geosite/category-social-media-cn",
+                  "geosite/category-entertainment-cn",
+                  "geosite/category-media-cn",
+                  "geosite/category-food-cn",
+                  "geosite/category-logistics-cn",
+                  "geosite/category-collaborate-cn",
+                  "geosite/category-documents-cn",
+                  "geosite/category-netdisk-cn",
+                  "geosite/category-games-cn",
+                  "geosite/category-ai-cn",
+                  "geosite/category-education-cn",
+                  "geosite/category-securities-cn",
+                  "geosite/category-automobile-cn",
+                  "geosite/category-electronic-cn",
+                  "geosite/category-dev-cn",
+                  "geosite/category-enterprise-query-platform-cn",
+                  "geosite/category-hospital-cn",
+                  "geosite/geolocation-cn"
+                ]
+              },
+              {
+                "rule_set": [
+                  "geosite/category-ai-!cn",
+                  "geosite/youtube",
+                  "geosite/github",
+                  "geosite/google",
+                  "geosite/telegram",
+                  "geosite/tiktok",
+                  "geosite/netflix",
+                  "geosite/apple",
+                  "geosite/onedrive",
+                  "geosite/microsoft",
+                  "geosite/geolocation-!cn",
+                  "geosite/tencent@!cn",
+                  "geosite/alibaba@!cn",
+                  "geosite/jd@!cn",
+                  "geosite/xiaohongshu@!cn",
+                  "geosite/dewu@!cn",
+                  "geosite/bilibili@!cn",
+                  "geosite/iqiyi@!cn",
+                  "geosite/youku@!cn",
+                  "geosite/netease@!cn",
+                  "geosite/sina@!cn",
+                  "geosite/ctrip@!cn",
+                  "geosite/didi@!cn",
+                  "fakeipfilter-!cn"
+                ],
+                "invert": true
+              },
+              {
+                "domain_suffix": [
+                  "aliexpress.com",
+                  "aliexpress-media.com",
+                  "lazada.com",
+                  "lazada.sg",
+                  "lazada.co.id",
+                  "lazada.com.my",
+                  "lazada.co.th",
+                  "lazada.com.ph",
+                  "lazada.vn",
+                  "capcut.com",
+                  "larksuite.com"
+                ],
+                "invert": true
+              }
+            ]
+          }
+        ],
+        "action": "route",
+        "server": "dns_direct"
+      },
       {"rule_set": ["fakeipfilter-!cn"], "action": "route", "server": "dns_proxy"},
       {"rule_set": ["geosite/category-ai-!cn", "geosite/youtube", "geosite/github", "geosite/google", "geosite/telegram", "geosite/tiktok", "geosite/netflix", "geosite/onedrive", "geosite/microsoft", "geosite/geolocation-!cn"], "query_type": ["A", "AAAA"], "rewrite_ttl": 60, "action": "route", "server": "fakeip"},
       {"rule_set": ["geosite/category-ai-!cn", "geosite/youtube", "geosite/github", "geosite/google", "geosite/telegram", "geosite/tiktok", "geosite/netflix", "geosite/onedrive", "geosite/microsoft", "geosite/geolocation-!cn"], "query_type": ["HTTPS", "SVCB"], "action": "predefined", "rcode": "NOERROR"},
@@ -126,7 +305,159 @@
       {"ip_cidr": ["100.64.0.0/10", "192.168.0.0/16", "fd7a:115c:a1e0::/48"], "action": "route", "outbound": "🎯 全球直连"},
       {"type": "logical", "mode": "and", "rules": [{"inbound": "tun-in", "clash_mode": "direct"}, {"ip_cidr": ["198.18.0.0/15", "2001:2::/48"], "invert": true}], "action": "bypass"},
       {"inbound": "tun-in", "clash_mode": "rule", "network": ["tcp", "icmp"], "action": "bypass", "ip_cidr": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "fc00::/7", "fe80::/10", "::1/128"]},
-      {"type": "logical", "mode": "and", "rules": [{"inbound": "tun-in", "clash_mode": "rule", "network": "tcp"}, {"rule_set": ["cn-app-wechat", "cn-app-payment", "geosite/category-bank-cn", "cn-app-shopping", "cn-app-media", "cn-app-life", "cn-app-office"]}, {"rule_set": ["geoip/cn"]}, {"rule_set": ["geosite/category-ai-!cn", "geosite/youtube", "geosite/github", "geosite/google", "geoip/google", "geosite/telegram", "geoip/telegram", "geosite/tiktok", "geosite/netflix", "geoip/netflix", "geosite/apple", "geoip-apple", "geosite/onedrive", "geosite/microsoft"], "invert": true}, {"ip_cidr": ["198.18.0.0/15", "2001:2::/48"], "invert": true}], "action": "bypass"},
+      {
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "inbound": "tun-in",
+            "clash_mode": "rule",
+            "network": "tcp"
+          },
+          {
+            "type": "logical",
+            "mode": "or",
+            "rules": [
+              {
+                "rule_set": [
+                  "cn-app-critical-extra",
+                  "cn-app-direct-extra",
+                  "geosite/category-bank-cn"
+                ]
+              },
+              {
+                "type": "logical",
+                "mode": "and",
+                "rules": [
+                  {
+                    "rule_set": [
+                      "geosite/tencent",
+                      "geosite/alibaba",
+                      "geosite/unionpay",
+                      "geosite/jd",
+                      "geosite/pinduoduo",
+                      "geosite/xiaohongshu",
+                      "geosite/suning",
+                      "geosite/dewu",
+                      "geosite/smzdm",
+                      "geosite/category-ecommerce@cn",
+                      "geosite/bilibili",
+                      "geosite/iqiyi",
+                      "geosite/youku",
+                      "geosite/netease",
+                      "geosite/douyin",
+                      "geosite/sina",
+                      "geosite/baidu",
+                      "geosite/amap",
+                      "geosite/meituan",
+                      "geosite/ctrip",
+                      "geosite/didi",
+                      "geosite/feishu",
+                      "geosite/kingsoft",
+                      "geosite/dingtalk",
+                      "geosite/category-social-media-cn",
+                      "geosite/category-entertainment-cn",
+                      "geosite/category-media-cn",
+                      "geosite/category-food-cn",
+                      "geosite/category-logistics-cn",
+                      "geosite/category-collaborate-cn",
+                      "geosite/category-documents-cn",
+                      "geosite/category-netdisk-cn",
+                      "geosite/category-games-cn",
+                      "geosite/category-ai-cn",
+                      "geosite/category-education-cn",
+                      "geosite/category-securities-cn",
+                      "geosite/category-automobile-cn",
+                      "geosite/category-electronic-cn",
+                      "geosite/category-dev-cn",
+                      "geosite/category-enterprise-query-platform-cn",
+                      "geosite/category-hospital-cn",
+                      "geosite/geolocation-cn"
+                    ]
+                  },
+                  {
+                    "rule_set": [
+                      "geosite/category-ai-!cn",
+                      "geosite/youtube",
+                      "geosite/github",
+                      "geosite/google",
+                      "geosite/telegram",
+                      "geosite/tiktok",
+                      "geosite/netflix",
+                      "geosite/apple",
+                      "geosite/onedrive",
+                      "geosite/microsoft",
+                      "geosite/geolocation-!cn",
+                      "geosite/tencent@!cn",
+                      "geosite/alibaba@!cn",
+                      "geosite/jd@!cn",
+                      "geosite/xiaohongshu@!cn",
+                      "geosite/dewu@!cn",
+                      "geosite/bilibili@!cn",
+                      "geosite/iqiyi@!cn",
+                      "geosite/youku@!cn",
+                      "geosite/netease@!cn",
+                      "geosite/sina@!cn",
+                      "geosite/ctrip@!cn",
+                      "geosite/didi@!cn",
+                      "fakeipfilter-!cn"
+                    ],
+                    "invert": true
+                  },
+                  {
+                    "domain_suffix": [
+                      "aliexpress.com",
+                      "aliexpress-media.com",
+                      "lazada.com",
+                      "lazada.sg",
+                      "lazada.co.id",
+                      "lazada.com.my",
+                      "lazada.co.th",
+                      "lazada.com.ph",
+                      "lazada.vn",
+                      "capcut.com",
+                      "larksuite.com"
+                    ],
+                    "invert": true
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "rule_set": [
+              "geoip/cn"
+            ]
+          },
+          {
+            "rule_set": [
+              "geosite/category-ai-!cn",
+              "geosite/youtube",
+              "geosite/github",
+              "geosite/google",
+              "geoip/google",
+              "geosite/telegram",
+              "geoip/telegram",
+              "geosite/tiktok",
+              "geosite/netflix",
+              "geoip/netflix",
+              "geosite/apple",
+              "geoip-apple",
+              "geosite/onedrive",
+              "geosite/microsoft"
+            ],
+            "invert": true
+          },
+          {
+            "ip_cidr": [
+              "198.18.0.0/15",
+              "2001:2::/48"
+            ],
+            "invert": true
+          }
+        ],
+        "action": "bypass"
+      },
       {"type": "logical", "mode": "and", "rules": [{"inbound": "tun-in", "clash_mode": "rule", "network": "tcp", "port": [80, 443]}, {"rule_set": ["geosite/cn"]}, {"rule_set": ["geoip/cn"]}, {"rule_set": ["geosite/category-ai-!cn", "geosite/youtube", "geosite/github", "geosite/google", "geoip/google", "geosite/telegram", "geoip/telegram", "geosite/tiktok", "geosite/netflix", "geoip/netflix", "geosite/apple", "geoip-apple", "geosite/onedrive", "geosite/microsoft", "geosite/geolocation-!cn"], "invert": true}, {"ip_cidr": ["198.18.0.0/15", "2001:2::/48"], "invert": true}], "action": "bypass"},
       {"action": "sniff"},
       {"protocol": "dns", "action": "hijack-dns"},
@@ -137,8 +468,128 @@
       {"ip_cidr": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "fc00::/7", "fe80::/10", "::1/128"], "action": "route", "outbound": "🎯 全球直连"},
       {"clash_mode": "direct", "action": "route", "outbound": "🎯 全球直连"},
       {"clash_mode": "global", "action": "route", "outbound": "GLOBAL"},
-      {"clash_mode": "rule", "protocol": "quic", "rule_set": ["cn-app-shopping"], "action": "reject"},
-      {"clash_mode": "rule", "rule_set": ["cn-app-wechat", "cn-app-payment", "geosite/category-bank-cn", "cn-app-shopping", "cn-app-media", "cn-app-life", "cn-app-office"], "action": "route", "outbound": "🎯 全球直连"},
+      {"clash_mode": "rule", "protocol": "quic", "rule_set": ["cn-shopping-quic"], "action": "reject"},
+      {
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "clash_mode": "rule"
+          },
+          {
+            "type": "logical",
+            "mode": "or",
+            "rules": [
+              {
+                "rule_set": [
+                  "cn-app-critical-extra",
+                  "cn-app-direct-extra",
+                  "geosite/category-bank-cn"
+                ]
+              },
+              {
+                "type": "logical",
+                "mode": "and",
+                "rules": [
+                  {
+                    "rule_set": [
+                      "geosite/tencent",
+                      "geosite/alibaba",
+                      "geosite/unionpay",
+                      "geosite/jd",
+                      "geosite/pinduoduo",
+                      "geosite/xiaohongshu",
+                      "geosite/suning",
+                      "geosite/dewu",
+                      "geosite/smzdm",
+                      "geosite/category-ecommerce@cn",
+                      "geosite/bilibili",
+                      "geosite/iqiyi",
+                      "geosite/youku",
+                      "geosite/netease",
+                      "geosite/douyin",
+                      "geosite/sina",
+                      "geosite/baidu",
+                      "geosite/amap",
+                      "geosite/meituan",
+                      "geosite/ctrip",
+                      "geosite/didi",
+                      "geosite/feishu",
+                      "geosite/kingsoft",
+                      "geosite/dingtalk",
+                      "geosite/category-social-media-cn",
+                      "geosite/category-entertainment-cn",
+                      "geosite/category-media-cn",
+                      "geosite/category-food-cn",
+                      "geosite/category-logistics-cn",
+                      "geosite/category-collaborate-cn",
+                      "geosite/category-documents-cn",
+                      "geosite/category-netdisk-cn",
+                      "geosite/category-games-cn",
+                      "geosite/category-ai-cn",
+                      "geosite/category-education-cn",
+                      "geosite/category-securities-cn",
+                      "geosite/category-automobile-cn",
+                      "geosite/category-electronic-cn",
+                      "geosite/category-dev-cn",
+                      "geosite/category-enterprise-query-platform-cn",
+                      "geosite/category-hospital-cn",
+                      "geosite/geolocation-cn"
+                    ]
+                  },
+                  {
+                    "rule_set": [
+                      "geosite/category-ai-!cn",
+                      "geosite/youtube",
+                      "geosite/github",
+                      "geosite/google",
+                      "geosite/telegram",
+                      "geosite/tiktok",
+                      "geosite/netflix",
+                      "geosite/apple",
+                      "geosite/onedrive",
+                      "geosite/microsoft",
+                      "geosite/geolocation-!cn",
+                      "geosite/tencent@!cn",
+                      "geosite/alibaba@!cn",
+                      "geosite/jd@!cn",
+                      "geosite/xiaohongshu@!cn",
+                      "geosite/dewu@!cn",
+                      "geosite/bilibili@!cn",
+                      "geosite/iqiyi@!cn",
+                      "geosite/youku@!cn",
+                      "geosite/netease@!cn",
+                      "geosite/sina@!cn",
+                      "geosite/ctrip@!cn",
+                      "geosite/didi@!cn",
+                      "fakeipfilter-!cn"
+                    ],
+                    "invert": true
+                  },
+                  {
+                    "domain_suffix": [
+                      "aliexpress.com",
+                      "aliexpress-media.com",
+                      "lazada.com",
+                      "lazada.sg",
+                      "lazada.co.id",
+                      "lazada.com.my",
+                      "lazada.co.th",
+                      "lazada.com.ph",
+                      "lazada.vn",
+                      "capcut.com",
+                      "larksuite.com"
+                    ],
+                    "invert": true
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "action": "route",
+        "outbound": "🎯 全球直连"
+      },
       {"clash_mode": "rule", "protocol": "quic", "rule_set": ["geosite/youtube", "geosite/google", "geosite/category-ai-!cn", "geosite/tiktok", "geosite/netflix"], "action": "reject"},
       {"protocol": "bittorrent", "action": "route", "outbound": "🌏️ BT下载"},
       {"domain": ["clash.razord.top", "yacd.metacubex.one", "yacd.haishan.me", "d.metacubex.one"], "action": "route", "outbound": "🎯 全球直连"},
@@ -160,14 +611,119 @@
       {"rule_set": ["geoip/cn"], "action": "route", "outbound": "🎯 全球直连"}
     ],
     "rule_set": [
-      {"tag": ["geosite/category-ai-!cn", "geosite/youtube", "geosite/google", "geosite/github", "geosite/telegram", "geosite/tiktok", "geosite/netflix", "geosite/apple", "geosite/microsoft", "geosite/onedrive", "geosite/geolocation-!cn", "geosite/cn", "geosite/private", "geoip/google", "geoip/telegram", "geoip/netflix", "geoip/cn", "geosite/category-bank-cn"], "type": "remote", "format": "binary", "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/{tag}.srs", "http_client": "http_direct", "update_interval": "1d"},
+      {
+        "tag": [
+          "geosite/category-ai-!cn",
+          "geosite/youtube",
+          "geosite/google",
+          "geosite/github",
+          "geosite/telegram",
+          "geosite/tiktok",
+          "geosite/netflix",
+          "geosite/apple",
+          "geosite/microsoft",
+          "geosite/onedrive",
+          "geosite/geolocation-!cn",
+          "geosite/cn",
+          "geosite/private",
+          "geoip/google",
+          "geoip/telegram",
+          "geoip/netflix",
+          "geoip/cn",
+          "geosite/category-bank-cn",
+          "geosite/tencent",
+          "geosite/alibaba",
+          "geosite/unionpay",
+          "geosite/jd",
+          "geosite/pinduoduo",
+          "geosite/xiaohongshu",
+          "geosite/suning",
+          "geosite/dewu",
+          "geosite/smzdm",
+          "geosite/category-ecommerce@cn",
+          "geosite/bilibili",
+          "geosite/iqiyi",
+          "geosite/youku",
+          "geosite/netease",
+          "geosite/douyin",
+          "geosite/sina",
+          "geosite/baidu",
+          "geosite/amap",
+          "geosite/meituan",
+          "geosite/ctrip",
+          "geosite/didi",
+          "geosite/feishu",
+          "geosite/kingsoft",
+          "geosite/dingtalk",
+          "geosite/category-social-media-cn",
+          "geosite/category-entertainment-cn",
+          "geosite/category-media-cn",
+          "geosite/category-food-cn",
+          "geosite/category-logistics-cn",
+          "geosite/category-collaborate-cn",
+          "geosite/category-documents-cn",
+          "geosite/category-netdisk-cn",
+          "geosite/category-games-cn",
+          "geosite/category-ai-cn",
+          "geosite/category-education-cn",
+          "geosite/category-securities-cn",
+          "geosite/category-automobile-cn",
+          "geosite/category-electronic-cn",
+          "geosite/category-dev-cn",
+          "geosite/category-enterprise-query-platform-cn",
+          "geosite/category-hospital-cn",
+          "geosite/geolocation-cn",
+          "geosite/tencent@!cn",
+          "geosite/alibaba@!cn",
+          "geosite/jd@!cn",
+          "geosite/xiaohongshu@!cn",
+          "geosite/dewu@!cn",
+          "geosite/bilibili@!cn",
+          "geosite/iqiyi@!cn",
+          "geosite/youku@!cn",
+          "geosite/netease@!cn",
+          "geosite/sina@!cn",
+          "geosite/ctrip@!cn",
+          "geosite/didi@!cn"
+        ],
+        "type": "remote",
+        "format": "binary",
+        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/{tag}.srs",
+        "http_client": "http_direct",
+        "update_interval": "1d"
+      },
       {"tag": "geoip-apple", "type": "remote", "format": "binary", "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geoip/apple.srs", "http_client": "http_direct", "update_interval": "1d"},
-      {"type": "inline", "tag": "cn-app-wechat", "rules": [{"domain_suffix": ["gtimg.cn", "gtimg.com", "qcloudimg.com", "qlogo.cn", "qpic.cn", "qq.com", "servicewechat.com", "wechat.com", "wechatapp.com", "wechatpay.com", "weixin.com", "weixinbridge.com"]}]},
-      {"type": "inline", "tag": "cn-app-payment", "rules": [{"domain_suffix": ["95516.com", "alipay.cn", "alipay.com", "alipay.com.cn", "alipayobjects.com", "mybank.cn", "unionpay.cn", "unionpay.com"]}]},
-      {"type": "inline", "tag": "cn-app-shopping", "rules": [{"domain_suffix": ["1688.com", "360buy.com", "360buyimg.com", "alicdn.com", "jd.com", "jd.hk", "pddpic.com", "pinduoduo.com", "suning.com", "taobao.com", "taobaocdn.com", "tbcdn.cn", "tmall.com", "tmall.hk", "vip.com", "vipstatic.com", "xhscdn.com", "xiaohongshu.com", "yangkeduo.com"]}]},
-      {"type": "inline", "tag": "cn-app-media", "rules": [{"domain_suffix": ["biliapi.com", "biliapi.net", "bilibili.com", "bilivideo.cn", "bilivideo.com", "douyin.com", "douyincdn.com", "douyinpic.com", "douyinvod.com", "douyu.com", "douyucdn.cn", "gifshow.com", "hdslb.com", "hunantv.com", "huya.com", "iesdouyin.com", "iqiyi.com", "iqiyipic.com", "ksapisrv.com", "kuaishou.com", "kugou.com", "kuwo.cn", "mgtv.com", "music.163.com", "qiyi.com", "ykimg.com", "youku.com", "yximgs.com"]}]},
-      {"type": "inline", "tag": "cn-app-life", "rules": [{"domain_suffix": ["12306.cn", "amap.com", "autonavi.com", "baidu.com", "bdimg.com", "bdstatic.com", "cainiao.com", "ctrip.com", "dianping.com", "dpfile.com", "ele.me", "elemecdn.com", "meituan.com", "meituan.net", "qunar.com", "sf-express.com", "sinaimg.cn", "weibo.cn", "weibo.com", "xiaojukeji.com", "zhihu.com", "zhimg.com"]}]},
-      {"type": "inline", "tag": "cn-app-office", "rules": [{"domain_suffix": ["115.com", "123pan.com", "aliyundrive.com", "dingtalk.com", "feishu.cn", "feishu.net", "kdocs.cn", "kingsoft.com.cn", "quark.cn", "wps.cn", "wps.com.cn"]}]},
+      {"type": "inline", "tag": "cn-app-critical-extra", "rules": [{"domain_suffix": ["wechatapp.com", "wechatpay.com", "unionpay.cn", "mybank.cn"]}]},
+      {"type": "inline", "tag": "cn-app-direct-extra", "rules": [{"domain_suffix": ["kingsoft.com.cn", "wps.com.cn", "jd.hk", "tmall.hk"]}]},
+      {
+        "type": "inline",
+        "tag": "cn-shopping-quic",
+        "rules": [
+          {
+            "domain_suffix": [
+              "1688.com",
+              "360buy.com",
+              "360buyimg.com",
+              "alicdn.com",
+              "jd.com",
+              "jd.hk",
+              "pddpic.com",
+              "pinduoduo.com",
+              "suning.com",
+              "taobao.com",
+              "taobaocdn.com",
+              "tbcdn.cn",
+              "tmall.com",
+              "tmall.hk",
+              "vip.com",
+              "vipstatic.com",
+              "xhscdn.com",
+              "xiaohongshu.com",
+              "yangkeduo.com"
+            ]
+          }
+        ]
+      },
       {"type": "inline", "tag": "fakeipfilter-!cn", "rules": [{"domain": ["stun.l.google.com", "stun1.l.google.com", "stun2.l.google.com", "stun3.l.google.com", "stun4.l.google.com", "stun.cloudflare.com", "stun.nextcloud.com", "time.google.com", "time.cloudflare.com", "time.windows.com", "connectivitycheck.gstatic.com", "connectivitycheck.android.com", "clients3.google.com", "www.msftconnecttest.com", "dns.msftncsi.com"]}, {"domain_suffix": ["pool.ntp.org", "msftconnecttest.com", "msftncsi.com"]}]}
     ],
     "final": "🐠 漏网之鱼"
