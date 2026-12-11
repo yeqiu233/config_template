@@ -75,21 +75,18 @@ dns:
     - 'RULE-SET,tailscale_domain,real-ip'
     - 'RULE-SET,dashboard_domain,real-ip'
     - 'RULE-SET,tencent_meeting_domain,real-ip'
-    - 'RULE-SET,wechat_domain,real-ip'
-    - 'RULE-SET,payment_domain,real-ip'
+    - 'RULE-SET,cn_critical_extra,real-ip'
+    - 'RULE-SET,cn_direct_extra,real-ip'
     - 'RULE-SET,bank_domain,real-ip'
-    - 'RULE-SET,shopping_domain,real-ip'
-    - 'RULE-SET,media_domain,real-ip'
-    - 'RULE-SET,life_domain,real-ip'
-    - 'RULE-SET,office_domain,real-ip'
     - 'RULE-SET,apple_domain,real-ip'
     - 'RULE-SET,tracker_domain,real-ip'
     - 'RULE-SET,foreign_real_domain,real-ip'
     - 'RULE-SET,extra_real_domain,real-ip'
-    # 明确的国外服务优先于 cn_domain，避免交叉规则误命中。
+    # 专用海外服务、海外业务排除及宽泛国外分类先于国内远程应用。
     - 'RULE-SET,ai,fake-ip'
     - 'RULE-SET,github_domain,fake-ip'
     - 'RULE-SET,youtube_domain,fake-ip'
+    - 'RULE-SET,google_special_domain,fake-ip'
     - 'RULE-SET,google_domain,fake-ip'
     - 'RULE-SET,onedrive_domain,fake-ip'
     - 'RULE-SET,microsoft_domain,fake-ip'
@@ -97,6 +94,63 @@ dns:
     - 'RULE-SET,speedtest_domain,fake-ip'
     - 'RULE-SET,telegram_domain,fake-ip'
     - 'RULE-SET,netflix_domain,fake-ip'
+    - 'RULE-SET,cn_overseas_tencent,fake-ip'
+    - 'RULE-SET,cn_overseas_alibaba,fake-ip'
+    - 'RULE-SET,cn_overseas_jd,fake-ip'
+    - 'RULE-SET,cn_overseas_xiaohongshu,fake-ip'
+    - 'RULE-SET,cn_overseas_dewu,fake-ip'
+    - 'RULE-SET,cn_overseas_bilibili,fake-ip'
+    - 'RULE-SET,cn_overseas_iqiyi,fake-ip'
+    - 'RULE-SET,cn_overseas_youku,fake-ip'
+    - 'RULE-SET,cn_overseas_netease,fake-ip'
+    - 'RULE-SET,cn_overseas_sina,fake-ip'
+    - 'RULE-SET,cn_overseas_ctrip,fake-ip'
+    - 'RULE-SET,cn_overseas_didi,fake-ip'
+    - 'RULE-SET,cn_overseas_extra,fake-ip'
+    - 'RULE-SET,geolocation-!cn,fake-ip'
+    # 国内常用应用统一使用远程 MRS，并返回真实地址。
+    - 'RULE-SET,cn_app_tencent,real-ip'
+    - 'RULE-SET,cn_app_alibaba,real-ip'
+    - 'RULE-SET,cn_app_unionpay,real-ip'
+    - 'RULE-SET,cn_app_jd,real-ip'
+    - 'RULE-SET,cn_app_pinduoduo,real-ip'
+    - 'RULE-SET,cn_app_xiaohongshu,real-ip'
+    - 'RULE-SET,cn_app_suning,real-ip'
+    - 'RULE-SET,cn_app_dewu,real-ip'
+    - 'RULE-SET,cn_app_smzdm,real-ip'
+    - 'RULE-SET,cn_app_category_ecommerce_cn,real-ip'
+    - 'RULE-SET,cn_app_bilibili,real-ip'
+    - 'RULE-SET,cn_app_iqiyi,real-ip'
+    - 'RULE-SET,cn_app_youku,real-ip'
+    - 'RULE-SET,cn_app_netease,real-ip'
+    - 'RULE-SET,cn_app_douyin,real-ip'
+    - 'RULE-SET,cn_app_sina,real-ip'
+    - 'RULE-SET,cn_app_baidu,real-ip'
+    - 'RULE-SET,cn_app_amap,real-ip'
+    - 'RULE-SET,cn_app_meituan,real-ip'
+    - 'RULE-SET,cn_app_ctrip,real-ip'
+    - 'RULE-SET,cn_app_didi,real-ip'
+    - 'RULE-SET,cn_app_feishu,real-ip'
+    - 'RULE-SET,cn_app_kingsoft,real-ip'
+    - 'RULE-SET,cn_app_dingtalk,real-ip'
+    - 'RULE-SET,cn_app_category_social_media_cn,real-ip'
+    - 'RULE-SET,cn_app_category_entertainment_cn,real-ip'
+    - 'RULE-SET,cn_app_category_media_cn,real-ip'
+    - 'RULE-SET,cn_app_category_food_cn,real-ip'
+    - 'RULE-SET,cn_app_category_logistics_cn,real-ip'
+    - 'RULE-SET,cn_app_category_collaborate_cn,real-ip'
+    - 'RULE-SET,cn_app_category_documents_cn,real-ip'
+    - 'RULE-SET,cn_app_category_netdisk_cn,real-ip'
+    - 'RULE-SET,cn_app_category_games_cn,real-ip'
+    - 'RULE-SET,cn_app_category_ai_cn,real-ip'
+    - 'RULE-SET,cn_app_category_education_cn,real-ip'
+    - 'RULE-SET,cn_app_category_securities_cn,real-ip'
+    - 'RULE-SET,cn_app_category_automobile_cn,real-ip'
+    - 'RULE-SET,cn_app_category_electronic_cn,real-ip'
+    - 'RULE-SET,cn_app_category_dev_cn,real-ip'
+    - 'RULE-SET,cn_app_category_enterprise_query_platform_cn,real-ip'
+    - 'RULE-SET,cn_app_category_hospital_cn,real-ip'
+    - 'RULE-SET,cn_app_geolocation_cn,real-ip'
     - 'RULE-SET,gfw_domain,fake-ip'
     - 'RULE-SET,cn_domain,real-ip'
     - 'MATCH,fake-ip'
@@ -132,10 +186,17 @@ dns:
     'rule-set:tailscale_domain,dashboard_domain':
       - 'https://223.5.5.5/dns-query#DIRECT'
       - 'https://120.53.53.53/dns-query#DIRECT'
-    'rule-set:wechat_domain,payment_domain,bank_domain,shopping_domain,media_domain,life_domain,office_domain,apple_domain,tracker_domain':
+    'rule-set:cn_critical_extra,cn_direct_extra,bank_domain,apple_domain,tracker_domain':
       - 'https://223.5.5.5/dns-query#DIRECT'
       - 'https://120.53.53.53/dns-query#DIRECT'
-    'rule-set:foreign_real_domain,google_special_domain,ai,github_domain,youtube_domain,google_domain,onedrive_domain,microsoft_domain,tiktok_domain,speedtest_domain,telegram_domain,netflix_domain,gfw_domain':
+    # 专用海外业务先于国内宽类；GFW 放在国内应用之后。
+    'rule-set:foreign_real_domain,ai,github_domain,youtube_domain,google_special_domain,google_domain,onedrive_domain,microsoft_domain,tiktok_domain,speedtest_domain,telegram_domain,netflix_domain,cn_overseas_tencent,cn_overseas_alibaba,cn_overseas_jd,cn_overseas_xiaohongshu,cn_overseas_dewu,cn_overseas_bilibili,cn_overseas_iqiyi,cn_overseas_youku,cn_overseas_netease,cn_overseas_sina,cn_overseas_ctrip,cn_overseas_didi,cn_overseas_extra':
+      - 'https://1.1.1.1/dns-query#🚀 默认代理'
+      - 'https://8.8.8.8/dns-query#🚀 默认代理'
+    'rule-set:cn_app_tencent,cn_app_alibaba,cn_app_unionpay,cn_app_jd,cn_app_pinduoduo,cn_app_xiaohongshu,cn_app_suning,cn_app_dewu,cn_app_smzdm,cn_app_category_ecommerce_cn,cn_app_bilibili,cn_app_iqiyi,cn_app_youku,cn_app_netease,cn_app_douyin,cn_app_sina,cn_app_baidu,cn_app_amap,cn_app_meituan,cn_app_ctrip,cn_app_didi,cn_app_feishu,cn_app_kingsoft,cn_app_dingtalk,cn_app_category_social_media_cn,cn_app_category_entertainment_cn,cn_app_category_media_cn,cn_app_category_food_cn,cn_app_category_logistics_cn,cn_app_category_collaborate_cn,cn_app_category_documents_cn,cn_app_category_netdisk_cn,cn_app_category_games_cn,cn_app_category_ai_cn,cn_app_category_education_cn,cn_app_category_securities_cn,cn_app_category_automobile_cn,cn_app_category_electronic_cn,cn_app_category_dev_cn,cn_app_category_enterprise_query_platform_cn,cn_app_category_hospital_cn,cn_app_geolocation_cn':
+      - 'https://223.5.5.5/dns-query#DIRECT'
+      - 'https://120.53.53.53/dns-query#DIRECT'
+    'rule-set:gfw_domain':
       - 'https://1.1.1.1/dns-query#🚀 默认代理'
       - 'https://8.8.8.8/dns-query#🚀 默认代理'
     # geolocation-!cn 刻意不指定国外 DNS：宽泛域名集合不能先于国内 IP 判定。
@@ -209,15 +270,13 @@ rules:
   # 2. 国内关键应用及系统服务硬直连。
   - 'RULE-SET,tencent_meeting_domain,DIRECT'
   - 'DOMAIN,time.windows.com,DIRECT'
-  - 'RULE-SET,wechat_domain,DIRECT'
-  - 'RULE-SET,payment_domain,DIRECT'
+  - 'RULE-SET,cn_critical_extra,DIRECT'
   - 'RULE-SET,bank_domain,DIRECT'
-  # 仅购物类 UDP/443 拒绝，必须先于购物类直连规则。
-  - 'AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,shopping_domain)),REJECT'
-  - 'RULE-SET,shopping_domain,DIRECT'
-  - 'RULE-SET,media_domain,DIRECT'
-  - 'RULE-SET,life_domain,DIRECT'
-  - 'RULE-SET,office_domain,DIRECT'
+  # 保持原购物域名 UDP/443 拦截范围，不扩展到所有电商远程规则。
+  - 'AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,cn_shopping_quic)),REJECT'
+  - 'RULE-SET,cn_direct_extra,DIRECT'
+  # 国内远程应用直连；排除明确国外服务、海外业务和宽泛国外分类。
+  - 'AND,((OR,((RULE-SET,cn_app_tencent),(RULE-SET,cn_app_alibaba),(RULE-SET,cn_app_unionpay),(RULE-SET,cn_app_jd),(RULE-SET,cn_app_pinduoduo),(RULE-SET,cn_app_xiaohongshu),(RULE-SET,cn_app_suning),(RULE-SET,cn_app_dewu),(RULE-SET,cn_app_smzdm),(RULE-SET,cn_app_category_ecommerce_cn),(RULE-SET,cn_app_bilibili),(RULE-SET,cn_app_iqiyi),(RULE-SET,cn_app_youku),(RULE-SET,cn_app_netease),(RULE-SET,cn_app_douyin),(RULE-SET,cn_app_sina),(RULE-SET,cn_app_baidu),(RULE-SET,cn_app_amap),(RULE-SET,cn_app_meituan),(RULE-SET,cn_app_ctrip),(RULE-SET,cn_app_didi),(RULE-SET,cn_app_feishu),(RULE-SET,cn_app_kingsoft),(RULE-SET,cn_app_dingtalk),(RULE-SET,cn_app_category_social_media_cn),(RULE-SET,cn_app_category_entertainment_cn),(RULE-SET,cn_app_category_media_cn),(RULE-SET,cn_app_category_food_cn),(RULE-SET,cn_app_category_logistics_cn),(RULE-SET,cn_app_category_collaborate_cn),(RULE-SET,cn_app_category_documents_cn),(RULE-SET,cn_app_category_netdisk_cn),(RULE-SET,cn_app_category_games_cn),(RULE-SET,cn_app_category_ai_cn),(RULE-SET,cn_app_category_education_cn),(RULE-SET,cn_app_category_securities_cn),(RULE-SET,cn_app_category_automobile_cn),(RULE-SET,cn_app_category_electronic_cn),(RULE-SET,cn_app_category_dev_cn),(RULE-SET,cn_app_category_enterprise_query_platform_cn),(RULE-SET,cn_app_category_hospital_cn),(RULE-SET,cn_app_geolocation_cn))),(NOT,((OR,((RULE-SET,ai),(RULE-SET,github_domain),(RULE-SET,youtube_domain),(RULE-SET,google_special_domain),(RULE-SET,google_domain),(RULE-SET,onedrive_domain),(RULE-SET,microsoft_domain),(RULE-SET,tiktok_domain),(RULE-SET,speedtest_domain),(RULE-SET,telegram_domain),(RULE-SET,netflix_domain),(RULE-SET,apple_domain),(RULE-SET,cn_overseas_tencent),(RULE-SET,cn_overseas_alibaba),(RULE-SET,cn_overseas_jd),(RULE-SET,cn_overseas_xiaohongshu),(RULE-SET,cn_overseas_dewu),(RULE-SET,cn_overseas_bilibili),(RULE-SET,cn_overseas_iqiyi),(RULE-SET,cn_overseas_youku),(RULE-SET,cn_overseas_netease),(RULE-SET,cn_overseas_sina),(RULE-SET,cn_overseas_ctrip),(RULE-SET,cn_overseas_didi),(RULE-SET,cn_overseas_extra),(RULE-SET,foreign_real_domain),(RULE-SET,geolocation-!cn)))))),DIRECT'
   # 3. 仅国外指定服务 UDP/443：近似 sing-box 的按服务 QUIC 拦截。
   - 'AND,((NETWORK,udp),(DST-PORT,443),(OR,((RULE-SET,youtube_domain),(RULE-SET,google_domain),(RULE-SET,ai),(RULE-SET,tiktok_domain),(RULE-SET,netflix_domain),(RULE-SET,google_special_domain)))),REJECT'
   # 4. BT：本机进程 + 公共 Tracker；不按任意端口一刀切。
@@ -236,7 +295,9 @@ rules:
   - 'RULE-SET,telegram_domain,📲 Telegram'
   - 'RULE-SET,netflix_domain,🎥 NETFLIX'
   - 'RULE-SET,apple_domain,🍎 Apple'
-  # 6. 已明确的 GFW 站点仍优先代理，避免污染 IP 把它们误导向直连。
+  # 6. 国内企业海外业务独立代理；专用业务分组仍优先。
+  - 'OR,((RULE-SET,cn_overseas_tencent),(RULE-SET,cn_overseas_alibaba),(RULE-SET,cn_overseas_jd),(RULE-SET,cn_overseas_xiaohongshu),(RULE-SET,cn_overseas_dewu),(RULE-SET,cn_overseas_bilibili),(RULE-SET,cn_overseas_iqiyi),(RULE-SET,cn_overseas_youku),(RULE-SET,cn_overseas_netease),(RULE-SET,cn_overseas_sina),(RULE-SET,cn_overseas_ctrip),(RULE-SET,cn_overseas_didi),(RULE-SET,cn_overseas_extra)),🚀 默认代理'
+  # 已明确的 GFW 站点仍优先于普通国内域名/IP 兜底。
   - 'RULE-SET,gfw_domain,🚀 默认代理'
   - 'RULE-SET,cn_domain,🎯 直连'
   # 7. 关键：这里故意不加 no-resolve。未知域名触发真实 DNS 查询后判断目标 IP。
@@ -252,7 +313,8 @@ rules:
   - 'RULE-SET,geolocation-!cn,🚀 默认代理'
   - 'MATCH,🐟 漏网之鱼'
 # ==================== 规则集 ====================
-# 远程规则统一 MRS；国内 APP 等使用内联域名，避免另外托管文件。
+# 远程规则统一 MRS；国内应用与 Sing-box 1.14.x 使用同源 MetaCubeX 分类。
+# 仅保留精确直连补充、海外后缀排除及购物 UDP/443 兼容规则为内联。
 # 每个远程规则单独缓存，不依赖 sing-box 的 SRS 文件。
 rule-providers:
   private_domain: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/private_domain.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/private.mrs'}
@@ -277,6 +339,61 @@ rule-providers:
   gfw_domain: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/gfw_domain.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/gfw.mrs'}
   speedtest_domain: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/speedtest_domain.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/ookla-speedtest.mrs'}
   tracker_domain: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/tracker_domain.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-public-tracker.mrs'}
+  # 国内应用（42 个）及海外业务排除（12 个），与 Sing-box 同源。
+  cn_app_tencent: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_tencent.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/tencent.mrs'}
+  cn_app_alibaba: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_alibaba.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/alibaba.mrs'}
+  cn_app_unionpay: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_unionpay.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/unionpay.mrs'}
+  cn_app_jd: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_jd.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/jd.mrs'}
+  cn_app_pinduoduo: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_pinduoduo.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/pinduoduo.mrs'}
+  cn_app_xiaohongshu: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_xiaohongshu.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/xiaohongshu.mrs'}
+  cn_app_suning: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_suning.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/suning.mrs'}
+  cn_app_dewu: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_dewu.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/dewu.mrs'}
+  cn_app_smzdm: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_smzdm.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/smzdm.mrs'}
+  cn_app_category_ecommerce_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_ecommerce_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ecommerce@cn.mrs'}
+  cn_app_bilibili: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_bilibili.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/bilibili.mrs'}
+  cn_app_iqiyi: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_iqiyi.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/iqiyi.mrs'}
+  cn_app_youku: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_youku.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/youku.mrs'}
+  cn_app_netease: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_netease.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/netease.mrs'}
+  cn_app_douyin: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_douyin.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/douyin.mrs'}
+  cn_app_sina: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_sina.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/sina.mrs'}
+  cn_app_baidu: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_baidu.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/baidu.mrs'}
+  cn_app_amap: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_amap.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/amap.mrs'}
+  cn_app_meituan: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_meituan.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/meituan.mrs'}
+  cn_app_ctrip: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_ctrip.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/ctrip.mrs'}
+  cn_app_didi: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_didi.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/didi.mrs'}
+  cn_app_feishu: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_feishu.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/feishu.mrs'}
+  cn_app_kingsoft: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_kingsoft.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/kingsoft.mrs'}
+  cn_app_dingtalk: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_dingtalk.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/dingtalk.mrs'}
+  cn_app_category_social_media_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_social_media_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-social-media-cn.mrs'}
+  cn_app_category_entertainment_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_entertainment_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-entertainment-cn.mrs'}
+  cn_app_category_media_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_media_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-media-cn.mrs'}
+  cn_app_category_food_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_food_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-food-cn.mrs'}
+  cn_app_category_logistics_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_logistics_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-logistics-cn.mrs'}
+  cn_app_category_collaborate_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_collaborate_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-collaborate-cn.mrs'}
+  cn_app_category_documents_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_documents_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-documents-cn.mrs'}
+  cn_app_category_netdisk_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_netdisk_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-netdisk-cn.mrs'}
+  cn_app_category_games_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_games_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-games-cn.mrs'}
+  cn_app_category_ai_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_ai_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ai-cn.mrs'}
+  cn_app_category_education_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_education_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-education-cn.mrs'}
+  cn_app_category_securities_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_securities_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-securities-cn.mrs'}
+  cn_app_category_automobile_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_automobile_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-automobile-cn.mrs'}
+  cn_app_category_electronic_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_electronic_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-electronic-cn.mrs'}
+  cn_app_category_dev_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_dev_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-dev-cn.mrs'}
+  cn_app_category_enterprise_query_platform_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_enterprise_query_platform_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-enterprise-query-platform-cn.mrs'}
+  cn_app_category_hospital_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_category_hospital_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-hospital-cn.mrs'}
+  cn_app_geolocation_cn: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_app_geolocation_cn.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/geolocation-cn.mrs'}
+  cn_overseas_tencent: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_overseas_tencent.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/tencent@!cn.mrs'}
+  cn_overseas_alibaba: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_overseas_alibaba.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/alibaba@!cn.mrs'}
+  cn_overseas_jd: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_overseas_jd.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/jd@!cn.mrs'}
+  cn_overseas_xiaohongshu: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_overseas_xiaohongshu.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/xiaohongshu@!cn.mrs'}
+  cn_overseas_dewu: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_overseas_dewu.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/dewu@!cn.mrs'}
+  cn_overseas_bilibili: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_overseas_bilibili.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/bilibili@!cn.mrs'}
+  cn_overseas_iqiyi: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_overseas_iqiyi.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/iqiyi@!cn.mrs'}
+  cn_overseas_youku: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_overseas_youku.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/youku@!cn.mrs'}
+  cn_overseas_netease: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_overseas_netease.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/netease@!cn.mrs'}
+  cn_overseas_sina: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_overseas_sina.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/sina@!cn.mrs'}
+  cn_overseas_ctrip: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_overseas_ctrip.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/ctrip@!cn.mrs'}
+  cn_overseas_didi: {type: http, behavior: domain, format: mrs, interval: 86400, proxy: DIRECT, path: ./ruleset/cn_overseas_didi.mrs, url: 'https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/didi@!cn.mrs'}
   # 本地/保留网段，明确排除 fake-ip 网段 198.18.0.0/15。
   private_ip:
     type: inline
@@ -336,35 +453,23 @@ rule-providers:
     behavior: domain
     payload:
       - 'shortconn.im.qcloud.com'
-  wechat_domain:
+  cn_critical_extra:
     type: inline
     behavior: domain
     payload:
-      - '+.gtimg.cn'
-      - '+.gtimg.com'
-      - '+.qcloudimg.com'
-      - '+.qlogo.cn'
-      - '+.qpic.cn'
-      - '+.qq.com'
-      - '+.servicewechat.com'
-      - '+.wechat.com'
       - '+.wechatapp.com'
       - '+.wechatpay.com'
-      - '+.weixin.com'
-      - '+.weixinbridge.com'
-  payment_domain:
+      - '+.unionpay.cn'
+      - '+.mybank.cn'
+  cn_direct_extra:
     type: inline
     behavior: domain
     payload:
-      - '+.95516.com'
-      - '+.alipay.cn'
-      - '+.alipay.com'
-      - '+.alipay.com.cn'
-      - '+.alipayobjects.com'
-      - '+.mybank.cn'
-      - '+.unionpay.cn'
-      - '+.unionpay.com'
-  shopping_domain:
+      - '+.kingsoft.com.cn'
+      - '+.wps.com.cn'
+      - '+.jd.hk'
+      - '+.tmall.hk'
+  cn_shopping_quic:
     type: inline
     behavior: domain
     payload:
@@ -387,79 +492,21 @@ rule-providers:
       - '+.xhscdn.com'
       - '+.xiaohongshu.com'
       - '+.yangkeduo.com'
-  media_domain:
+  cn_overseas_extra:
     type: inline
     behavior: domain
     payload:
-      - '+.biliapi.com'
-      - '+.biliapi.net'
-      - '+.bilibili.com'
-      - '+.bilivideo.cn'
-      - '+.bilivideo.com'
-      - '+.douyin.com'
-      - '+.douyincdn.com'
-      - '+.douyinpic.com'
-      - '+.douyinvod.com'
-      - '+.douyu.com'
-      - '+.douyucdn.cn'
-      - '+.gifshow.com'
-      - '+.hdslb.com'
-      - '+.hunantv.com'
-      - '+.huya.com'
-      - '+.iesdouyin.com'
-      - '+.iqiyi.com'
-      - '+.iqiyipic.com'
-      - '+.ksapisrv.com'
-      - '+.kuaishou.com'
-      - '+.kugou.com'
-      - '+.kuwo.cn'
-      - '+.mgtv.com'
-      - '+.music.163.com'
-      - '+.qiyi.com'
-      - '+.ykimg.com'
-      - '+.youku.com'
-      - '+.yximgs.com'
-  life_domain:
-    type: inline
-    behavior: domain
-    payload:
-      - '+.12306.cn'
-      - '+.amap.com'
-      - '+.autonavi.com'
-      - '+.baidu.com'
-      - '+.bdimg.com'
-      - '+.bdstatic.com'
-      - '+.cainiao.com'
-      - '+.ctrip.com'
-      - '+.dianping.com'
-      - '+.dpfile.com'
-      - '+.ele.me'
-      - '+.elemecdn.com'
-      - '+.meituan.com'
-      - '+.meituan.net'
-      - '+.qunar.com'
-      - '+.sf-express.com'
-      - '+.sinaimg.cn'
-      - '+.weibo.cn'
-      - '+.weibo.com'
-      - '+.xiaojukeji.com'
-      - '+.zhihu.com'
-      - '+.zhimg.com'
-  office_domain:
-    type: inline
-    behavior: domain
-    payload:
-      - '+.115.com'
-      - '+.123pan.com'
-      - '+.aliyundrive.com'
-      - '+.dingtalk.com'
-      - '+.feishu.cn'
-      - '+.feishu.net'
-      - '+.kdocs.cn'
-      - '+.kingsoft.com.cn'
-      - '+.quark.cn'
-      - '+.wps.cn'
-      - '+.wps.com.cn'
+      - '+.aliexpress.com'
+      - '+.aliexpress-media.com'
+      - '+.lazada.com'
+      - '+.lazada.sg'
+      - '+.lazada.co.id'
+      - '+.lazada.com.my'
+      - '+.lazada.co.th'
+      - '+.lazada.com.ph'
+      - '+.lazada.vn'
+      - '+.capcut.com'
+      - '+.larksuite.com'
   foreign_real_domain:
     type: inline
     behavior: domain
