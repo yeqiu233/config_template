@@ -234,8 +234,6 @@ proxy-groups:
 # 注意：特定业务分组 > IP 专项 > 国内 IP > 宽泛国外域名 > 兜底。
 # 不全局禁止 UDP/443，仅对购物类及指定国外服务拦截（近似 QUIC 屏蔽）。
 rules:
-  # 企业微信进程强制走手动切换，优先于后续域名直连规则。
-  - 'PROCESS-NAME,WXWork.exe,🐸 手动切换'
   # 1. 局域网/Tailscale：组网硬直连，官网及更新专项域名走默认代理。
   # 此处 no-resolve 仅针对已经有目标 IP 的流量，避免抢先解析全部域名。
   - 'RULE-SET,private_ip,DIRECT,no-resolve'
