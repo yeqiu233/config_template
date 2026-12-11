@@ -129,7 +129,7 @@
       },
       {
         "rule_set": [
-          "geosite-private"
+          "geosite/private"
         ],
         "disable_optimistic_cache": true,
         "action": "route",
@@ -186,7 +186,7 @@
         "rule_set": [
           "cn-app-wechat",
           "cn-app-payment",
-          "geosite-bank-cn"
+          "geosite/category-bank-cn"
         ],
         "disable_optimistic_cache": true,
         "action": "route",
@@ -209,7 +209,7 @@
           "cn-app-media",
           "cn-app-life",
           "cn-app-office",
-          "geosite-apple"
+          "geosite/apple"
         ],
         "action": "route",
         "server": "dns_direct"
@@ -223,16 +223,16 @@
       },
       {
         "rule_set": [
-          "geosite-chat",
-          "geosite-youtube",
-          "geosite-github",
-          "geosite-google",
-          "geosite-telegram",
-          "geosite-tiktok",
-          "geosite-netflix",
-          "geosite-onedrive",
-          "geosite-microsoft",
-          "geosite-geolocation-!cn"
+          "geosite/category-ai-!cn",
+          "geosite/youtube",
+          "geosite/github",
+          "geosite/google",
+          "geosite/telegram",
+          "geosite/tiktok",
+          "geosite/netflix",
+          "geosite/onedrive",
+          "geosite/microsoft",
+          "geosite/geolocation-!cn"
         ],
         "query_type": [
           "A",
@@ -244,16 +244,16 @@
       },
       {
         "rule_set": [
-          "geosite-chat",
-          "geosite-youtube",
-          "geosite-github",
-          "geosite-google",
-          "geosite-telegram",
-          "geosite-tiktok",
-          "geosite-netflix",
-          "geosite-onedrive",
-          "geosite-microsoft",
-          "geosite-geolocation-!cn"
+          "geosite/category-ai-!cn",
+          "geosite/youtube",
+          "geosite/github",
+          "geosite/google",
+          "geosite/telegram",
+          "geosite/tiktok",
+          "geosite/netflix",
+          "geosite/onedrive",
+          "geosite/microsoft",
+          "geosite/geolocation-!cn"
         ],
         "query_type": [
           "HTTPS",
@@ -264,23 +264,23 @@
       },
       {
         "rule_set": [
-          "geosite-chat",
-          "geosite-youtube",
-          "geosite-github",
-          "geosite-google",
-          "geosite-telegram",
-          "geosite-tiktok",
-          "geosite-netflix",
-          "geosite-onedrive",
-          "geosite-microsoft",
-          "geosite-geolocation-!cn"
+          "geosite/category-ai-!cn",
+          "geosite/youtube",
+          "geosite/github",
+          "geosite/google",
+          "geosite/telegram",
+          "geosite/tiktok",
+          "geosite/netflix",
+          "geosite/onedrive",
+          "geosite/microsoft",
+          "geosite/geolocation-!cn"
         ],
         "action": "route",
         "server": "dns_proxy"
       },
       {
         "rule_set": [
-          "geosite-cn"
+          "geosite/cn"
         ],
         "action": "route",
         "server": "dns_direct"
@@ -321,7 +321,7 @@
         ],
         "match_response": "unknown_direct",
         "rule_set": [
-          "geoip-cn"
+          "geoip/cn"
         ],
         "action": "respond"
       },
@@ -372,7 +372,7 @@
         ],
         "match_response": "unknown_proxy",
         "rule_set": [
-          "geoip-cn"
+          "geoip/cn"
         ],
         "action": "respond"
       },
@@ -811,7 +811,7 @@
       },
       {
         "rule_set": [
-          "geosite-private"
+          "geosite/private"
         ],
         "action": "route",
         "outbound": "🎯 全球直连"
@@ -853,7 +853,7 @@
         "rule_set": [
           "cn-app-wechat",
           "cn-app-payment",
-          "geosite-bank-cn",
+          "geosite/category-bank-cn",
           "cn-app-shopping",
           "cn-app-media",
           "cn-app-life",
@@ -866,11 +866,11 @@
         "clash_mode": "rule",
         "protocol": "quic",
         "rule_set": [
-          "geosite-youtube",
-          "geosite-google",
-          "geosite-chat",
-          "geosite-tiktok",
-          "geosite-netflix"
+          "geosite/youtube",
+          "geosite/google",
+          "geosite/category-ai-!cn",
+          "geosite/tiktok",
+          "geosite/netflix"
         ],
         "action": "reject"
       },
@@ -891,59 +891,59 @@
       },
       {
         "rule_set": [
-          "geosite-chat"
+          "geosite/category-ai-!cn"
         ],
         "action": "route",
         "outbound": "🤖 OpenAI"
       },
       {
         "rule_set": [
-          "geosite-youtube"
+          "geosite/youtube"
         ],
         "action": "route",
         "outbound": "📹 YouTube"
       },
       {
         "rule_set": [
-          "geosite-github"
+          "geosite/github"
         ],
         "action": "route",
         "outbound": "👨‍💻 Github"
       },
       {
         "rule_set": [
-          "geosite-google",
-          "geoip-google"
+          "geosite/google",
+          "geoip/google"
         ],
         "action": "route",
         "outbound": "🍀 Google"
       },
       {
         "rule_set": [
-          "geosite-telegram",
-          "geoip-telegram"
+          "geosite/telegram",
+          "geoip/telegram"
         ],
         "action": "route",
         "outbound": "📲 Telegram"
       },
       {
         "rule_set": [
-          "geosite-tiktok"
+          "geosite/tiktok"
         ],
         "action": "route",
         "outbound": "🎵 TikTok"
       },
       {
         "rule_set": [
-          "geosite-netflix",
-          "geoip-netflix"
+          "geosite/netflix",
+          "geoip/netflix"
         ],
         "action": "route",
         "outbound": "🎥 Netflix"
       },
       {
         "rule_set": [
-          "geosite-apple",
+          "geosite/apple",
           "geoip-apple"
         ],
         "action": "route",
@@ -951,35 +951,35 @@
       },
       {
         "rule_set": [
-          "geosite-onedrive"
+          "geosite/onedrive"
         ],
         "action": "route",
         "outbound": "🐬 OneDrive"
       },
       {
         "rule_set": [
-          "geosite-microsoft"
+          "geosite/microsoft"
         ],
         "action": "route",
         "outbound": "🪟 Microsoft"
       },
       {
         "rule_set": [
-          "geosite-geolocation-!cn"
+          "geosite/geolocation-!cn"
         ],
         "action": "route",
         "outbound": "🚀 节点选择"
       },
       {
         "rule_set": [
-          "geosite-cn"
+          "geosite/cn"
         ],
         "action": "route",
         "outbound": "🎯 全球直连"
       },
       {
         "rule_set": [
-          "geoip-cn"
+          "geoip/cn"
         ],
         "action": "route",
         "outbound": "🎯 全球直连"
@@ -1010,7 +1010,7 @@
       },
       {
         "rule_set": [
-          "geoip-cn"
+          "geoip/cn"
         ],
         "action": "route",
         "outbound": "🎯 全球直连"
@@ -1018,130 +1018,29 @@
     ],
     "rule_set": [
       {
-        "tag": "geosite-chat",
+        "tag": [
+          "geosite/category-ai-!cn",
+          "geosite/youtube",
+          "geosite/google",
+          "geosite/github",
+          "geosite/telegram",
+          "geosite/tiktok",
+          "geosite/netflix",
+          "geosite/apple",
+          "geosite/microsoft",
+          "geosite/onedrive",
+          "geosite/geolocation-!cn",
+          "geosite/cn",
+          "geosite/private",
+          "geoip/google",
+          "geoip/telegram",
+          "geoip/netflix",
+          "geoip/cn",
+          "geosite/category-bank-cn"
+        ],
         "type": "remote",
         "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-ai-!cn.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
-      },
-      {
-        "tag": "geosite-youtube",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/youtube.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
-      },
-      {
-        "tag": "geosite-google",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/google.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
-      },
-      {
-        "tag": "geosite-github",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/github.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
-      },
-      {
-        "tag": "geosite-telegram",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/telegram.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
-      },
-      {
-        "tag": "geosite-tiktok",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/tiktok.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
-      },
-      {
-        "tag": "geosite-netflix",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/netflix.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
-      },
-      {
-        "tag": "geosite-apple",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/apple.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
-      },
-      {
-        "tag": "geosite-microsoft",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/microsoft.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
-      },
-      {
-        "tag": "geosite-onedrive",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/onedrive.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
-      },
-      {
-        "tag": "geosite-geolocation-!cn",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/geolocation-!cn.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
-      },
-      {
-        "tag": "geosite-cn",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/cn.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
-      },
-      {
-        "tag": "geosite-private",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/private.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
-      },
-      {
-        "tag": "geoip-google",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/google.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
-      },
-      {
-        "tag": "geoip-telegram",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/telegram.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
-      },
-      {
-        "tag": "geoip-netflix",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/netflix.srs",
+        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/{tag}.srs",
         "http_client": "http_direct",
         "update_interval": "1d"
       },
@@ -1150,14 +1049,6 @@
         "type": "remote",
         "format": "binary",
         "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geoip/apple.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
-      },
-      {
-        "tag": "geoip-cn",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs",
         "http_client": "http_direct",
         "update_interval": "1d"
       },
@@ -1320,14 +1211,6 @@
             ]
           }
         ]
-      },
-      {
-        "tag": "geosite-bank-cn",
-        "type": "remote",
-        "format": "binary",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-bank-cn.srs",
-        "http_client": "http_direct",
-        "update_interval": "1d"
       },
       {
         "type": "inline",
