@@ -272,30 +272,51 @@ check_cfg(){ (cd "$WORK" && timeout 60s sing-box check -c "$1" -D "$WORK"); }
 check_layout(){ [[ ! -L $CFG ]] || { err 'config.json 不得是符号链接'; return 1; }; local f; for f in "$DIR"/*.json; do [[ -e $f ]] || continue; [[ $f == "$CFG" ]] || { err '检测到额外 JSON 配置文件；本脚本只管理单一 config.json，已取消操作。'; return 1; }; done; }
 set_sub(){ local u; read -r -p 'Sub-Store 配置链接（回车取消）: ' u || return 1; [[ -n $u ]] || return 1; url_ok "$u" || { err '请输入 HTTP/HTTPS 链接'; return 1; }; settings_write --arg u "$u" '.sub_url=$u' && ok '链接已保存到 sb.conf'; }
 release_query(){
-    local base=$1 data result
-    info "正在读取官方更新日志（最多12秒）" >&2
-    data=$(curl -q -4 -fsSL --connect-timeout 5 --max-time 12 --retry 0 --max-redirs 3 --max-filesize 2097152 --proto '=https' --proto-redir '=https' "${base}https://raw.githubusercontent.com/SagerNet/sing-box/testing/docs/changelog.md") || return 1
-    result=$(printf '%s\n' "$data" | awk '
-        $1=="####" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ && !stable {stable=$2}
-        $1=="####" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)(\.[0-9]+)?$/ && !beta {beta=$2}
-        END {if (!stable && !beta) exit 1; printf "%s|%s\n", stable, beta}
-    ') || { err '未识别到官方版本号，可能返回了代理错误页面'; return 1; }
-    printf '%s\n' "$result"
+    local api='https://api.github.com/repos/SagerNet/sing-box/releases'
+    local page='https://github.com/SagerNet/sing-box/releases'
+    local stable='' beta='' base tags tag
+    local -a opts=(-q -fsSL --connect-timeout 4 --max-time 8 --retry 0 --max-redirs 3
+        --max-filesize 16777216 --compressed --proto '=https' --proto-redir '=https')
+    info '正在查询 GitHub Releases（每次最多 8 秒）' >&2
+    # Query published releases only. Keep the two channels independent.
+    if tags=$(curl "${opts[@]}" "$api?per_page=10" | jq -er '
+        map(select(.draft == false and (.tag_name | type == "string")))
+        | sort_by(.published_at) | reverse | .[]
+        | select((.prerelease == false and (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$"))) or
+                 (.prerelease == true and (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+-(alpha|beta|rc)([.][0-9]+)?$"))))
+        | .tag_name[1:]' 2>/dev/null); then
+        while IFS= read -r tag; do
+            if [[ $tag == *-* ]]; then beta=${beta:-$tag}; else stable=${stable:-$tag}; fi
+        done <<< "$tags"
+        # Ten consecutive prereleases can push the stable release off the first page.
+        if [[ -z $stable ]] && tag=$(curl "${opts[@]}" "$api/latest" |
+            jq -er 'select(.draft == false and .prerelease == false) | .tag_name' 2>/dev/null) &&
+            [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then stable=${tag#v}; fi
+    fi
+    for base in '' "$PROXY" https://gh-proxy.org/; do
+        [[ -n $stable && -n $beta ]] && break
+        info "正在从发布页补查版本（${base:-GitHub 直连}）" >&2
+        tags=$(curl "${opts[@]}" "${base}$page" |
+            grep -Eo 'href="(https://github.com)?/SagerNet/sing-box/releases/tag/v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)(\.[0-9]+)?)?"') || continue
+        while IFS= read -r tag; do
+            tag=${tag##*/v}; tag=${tag%\"}
+            if [[ $tag == *-* ]]; then beta=${beta:-$tag}; else stable=${stable:-$tag}; fi
+        done <<< "$tags"
+        break
+    done
+    [[ -n $stable || -n $beta ]] || return 1
+    printf '%s|%s\n' "$stable" "$beta"
 }
 install_box(){
     need curl jq dpkg dpkg-query || return 1
-    local cur stable='' beta='' releases choice target='' base="$PROXY" source='官方更新日志'
+    local cur stable='' beta='' releases choice target='' base="$PROXY" source='GitHub Releases'
     info '状态检查中……'
     cur=$(version) || cur=''
-    local candidate found=0
-    for candidate in "$PROXY" https://gh-proxy.org/ ''; do
-        if releases=$(release_query "$candidate"); then
-            base=$candidate; found=1
-            IFS='|' read -r stable beta <<< "$releases"
-            break
-        fi
-    done
-    if (( ! found )); then warn '所有下载源均未获取到版本，可手动指定版本'; fi
+    if releases=$(release_query); then
+        IFS='|' read -r stable beta <<< "$releases"
+    else
+        warn '未获取到发布版本，可手动指定版本'
+    fi
     printf '\n当前安装版本：%s\n稳定版（%s）：%s\n测试版（%s）：%s\n\n' "${cur:-未安装}" "$source" "${stable:-未获取}" "$source" "${beta:-未获取}"
     ui_item 1 '安装稳定版'; ui_item 2 '安装测试版'; ui_item 3 '手动指定版本'; ui_item 0 '返回'
     read -r -p '请选择: ' choice || return 0
