@@ -442,9 +442,24 @@ show_result(){
     value=$(jq -r --arg k "$k" '.last_result[$k] | if .==null then "暂无记录" else (.time+"  "+.result+"  ("+.mode+")") end' "$SETTINGS" 2>/dev/null) || value='暂无记录'
     printf '  最近操作：%s\n' "$value"
 }
+ensure_boot_enabled(){
+    if [[ -e $HOLD || ! -s $CFG ]] || ! timeout 5s systemctl is-active --quiet sing-box.service; then
+        warn '服务未运行或处于启动保护状态，未调整开机自启'
+        return 0
+    fi
+    if [[ $(timeout 5s systemctl is-enabled sing-box.service 2>/dev/null) == enabled ]]; then
+        ok '开机自启已开启'
+    elif timeout 30s systemctl enable sing-box.service && [[ $(timeout 5s systemctl is-enabled sing-box.service 2>/dev/null) == enabled ]]; then
+        ok '已自动开启开机自启'
+    else
+        warn '未能确认开机自启已开启，请通过菜单 09 检查'
+    fi
+    return 0
+}
 update_config(){
     local mode=${1:-manual} rc=0
     update_config_inner "$mode" || rc=$?
+    if [[ $mode == manual && $rc == 0 ]]; then ensure_boot_enabled; fi
     if ((rc==0)); then record_result config '成功' "$mode"; else record_result config '失败或取消' "$mode"; fi
     return "$rc"
 }
@@ -515,6 +530,7 @@ restore_config(){
     rm -f -- "$tmp"
     if restart_box_inner imported; then
         record_result config '恢复成功' manual; ok '已恢复备份，服务运行中'
+        ensure_boot_enabled
     else
         safety_stop || warn '安全停机未确认，请检查本地控制台'
         record_result config '恢复后启动失败' manual
@@ -531,7 +547,7 @@ config_menu(){
     read -r -p '请选择: ' a || return 0
     case $a in
         1) update_config manual;;
-        2) require_box && check_layout && [[ -s $CFG ]] && check_cfg "$CFG" && ok '当前配置校验通过' || err '当前配置不可用或校验失败';;
+        2) require_box && check_layout && [[ -s $CFG ]] && check_cfg "$CFG" && { ok '当前配置校验通过'; ensure_boot_enabled; } || err '当前配置不可用或校验失败';;
         3) restore_config;;
         *) return 0;;
     esac
