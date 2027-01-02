@@ -13,7 +13,7 @@
 | [alist.sh](alist.sh) | AList 部署与服务管理 | 运行交互菜单 |
 | [debian.sh](debian.sh) | Debian 系统初始化 | 一次性执行 |
 | [setup_swap.sh](setup_swap.sh) | 创建并配置 2 GB Swap | 一次性执行 |
-| [backup.sh](backup.sh) | WebDAV 目录备份 | 下载、配置后运行 |
+| [backup.sh](backup.sh) | WebDAV 目录备份 | 安装后输入 `wdb` |
 | [sing-box-template.js](sing-box-template.js) | Sub-Store sing-box 模板转换 | 在 Sub-Store 中引用 |
 
 以下命令默认在 root 用户的 Bash 终端执行，需有 `curl`。请先检查源码并确认适用环境；命令中的 `bash -n` 仅检查语法，不代表运行安全。GitHub 直连失败时，可在下载 URL 前添加 `https://gh-proxy.com/`（第三方代理，请自行确认信任）。
@@ -92,23 +92,23 @@ curl -4 -fsSL --connect-timeout 5 --max-time 60 https://raw.githubusercontent.co
 curl -4 -fsSL --connect-timeout 5 --max-time 60 https://raw.githubusercontent.com/yeqiu233/config_template/main/Linux/setup_swap.sh -o /root/setup_swap.sh && bash -n /root/setup_swap.sh && bash /root/setup_swap.sh
 ```
 
-## 8. WebDAV 备份（backup.sh）
+## 8. WebDAV 备份（wdb）
 
-将指定目录压缩为 tar.gz 并上传到 WebDAV，日志位于 `/var/log/webdav_backup.log`。必须先配置 WebDAV 地址（以 `/` 结尾）、账号、密码和 `BACKUP_DIRS`。
-
-> **注意：当前实现会先删除并重建目标 WebDAV 目录，再上传新备份，可能清除旧备份且上传失败时无可用副本。仅使用专用备份子目录，切勿指向 WebDAV 根目录或其他重要目录；建议先完善失败检测及保留旧备份逻辑。**
-
-**一键下载（不自动执行）：**
+使用 root 在 Bash 终端安装或更新。需要 curl、flock 和常用 Linux 命令。
 
 ```bash
-curl -4 -fsSL --connect-timeout 5 --max-time 60 https://raw.githubusercontent.com/yeqiu233/config_template/main/Linux/backup.sh -o /root/backup.sh && bash -n /root/backup.sh && chmod 700 /root/backup.sh
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; curl -fsSL --retry 2 https://raw.githubusercontent.com/yeqiu233/config_template/main/Linux/backup.sh -o "$f" && bash -n "$f" && bash "$f" install)
 ```
 
-编辑 `/root/backup.sh` 完成配置并确认目标安全后，手动运行：
+首次安装按提示输入 WebDAV 专用子目录地址、账号、密码、上传模式和本地目录，每行一个绝对路径，空行结束。地址直接填写中文或空格，父目录需已存在。配置仅保存在服务器的 `/etc/webdav-backup/config`（权限 600，明文）。更新保留配置，安装不会触发备份。
 
-```bash
-bash /root/backup.sh
-```
+- 输入 `wdb` 打开菜单，`wdb config` 重新配置，`wdb check` 检查连接。
+- 输入 `wdb run` 立即备份。定时任务可用 `/usr/local/bin/wdb run`，安装时不会自动添加任务。
+- 输入 `wdb log` 查看最近 100 行日志，完整日志在 `/var/log/webdav_backup.log`。
+
+压缩模式为每个源目录生成一个 tar.gz，请确保目录名互不相同，且 /etc 所在分区有临时空间。直接上传模式合并各源目录的内容，保留子目录，同路径文件可能覆盖，跳过符号链接。
+
+默认每次新建时间目录，历史备份需自行清理。**只有配置时输入 `DELETE` 才会在每次备份前删除并重建整个目标目录。上传失败也无法恢复旧文件，请仅用于专用备份子目录。**
 
 ## 9. sing-box 订阅模板转换（sing-box-template.js）
 
