@@ -92,23 +92,43 @@ curl -4 -fsSL --connect-timeout 5 --max-time 60 https://raw.githubusercontent.co
 curl -4 -fsSL --connect-timeout 5 --max-time 60 https://raw.githubusercontent.com/yeqiu233/config_template/main/Linux/setup_swap.sh -o /root/setup_swap.sh && bash -n /root/setup_swap.sh && bash /root/setup_swap.sh
 ```
 
-## 8. WebDAV 备份（wdb）
+## 8. WebDAV 备份管理（wdb v2.0.0）
 
-使用 root 在 Bash 终端安装或更新。需要 curl、flock 和常用 Linux 命令。
+在 root 的 Bash 终端执行以下命令安装或升级。需要 curl 和 Python 3.8+。缺少 python3 时会尝试通过 apt、dnf、yum 或 apk 安装。
 
 ```bash
 (f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; curl -fsSL --retry 2 https://raw.githubusercontent.com/yeqiu233/config_template/main/Linux/backup.sh -o "$f" && bash -n "$f" && bash "$f" install)
 ```
 
-首次安装按提示输入 WebDAV 专用子目录地址、账号、密码、上传模式和本地目录，每行一个绝对路径，空行结束。地址直接填写中文或空格，父目录需已存在。配置仅保存在服务器的 `/etc/webdav-backup/config`（权限 600，明文）。更新保留配置，安装不会触发备份。
+首次安装输入 WebDAV 专用子目录地址、账号、密码和本地绝对路径，每行一个目录，空行结束。父目录须已存在。中文和空格直接输入。建议使用 HTTPS。安装不会立即执行备份或自动设置定时任务。
 
-- 输入 `wdb` 打开菜单，`wdb config` 重新配置，`wdb check` 检查连接。
-- 输入 `wdb run` 立即备份。定时任务可用 `/usr/local/bin/wdb run`，安装时不会自动添加任务。
-- 输入 `wdb log` 查看最近 100 行日志，完整日志在 `/var/log/webdav_backup.log`。
+输入 `wdb` 打开菜单。建议先用选项 6 检查连接、选项 1 备份并用选项 8 试恢复，再设置定时任务。
 
-压缩模式为每个源目录生成一个 tar.gz，请确保目录名互不相同，且 /etc 所在分区有临时空间。直接上传模式合并各源目录的内容，保留子目录，同路径文件可能覆盖，跳过符号链接。
+| 菜单 | 命令 | 用途 |
+| --- | --- | --- |
+| 1 | `wdb run` | 全量备份，连通性和单文件上传各最多尝试 3 次 |
+| 2 | `wdb storage` | 修改地址和凭据 |
+| 3 | `wdb dirs` | 查看、增加或移除本地目录 |
+| 4 | `wdb policy` | 切换压缩或直接上传、设置保留份数 |
+| 5 | `wdb cron` | 设置每天执行时间（服务器时区），输入 0 关闭 |
+| 6 | `wdb check` | 测试 WebDAV 访问，不写入文件 |
+| 7 | `wdb history` | 在线读取 v2 备份清单 |
+| 8 | `wdb restore` | 选择备份并恢复到全新目录 |
+| 9 | `wdb log` | 查看最近 100 行日志 |
+| 10 | `wdb notify` | 配置 Telegram Bot Token 和 Chat ID，保存前发送测试消息，输入 0 关闭 |
+| 11 | `wdb update` | 从 GitHub main 更新，保留本地配置 |
+| 12 | `wdb uninstall` | 输入 REMOVE 卸载，保留配置、日志、远程备份 |
 
-默认每次新建时间目录，历史备份需自行清理。**只有配置时输入 `DELETE` 才会在每次备份前删除并重建整个目标目录。上传失败也无法恢复旧文件，请仅用于专用备份子目录。**
+`wdb status` 查看配置摘要和最近状态，`wdb version` 查看版本，`wdb config` 重新填写存储、源目录及策略。菜单显示上次连接测试结果，进入菜单不会自动联网。
+
+### 备份与恢复
+
+- 每次创建独立的 wdb-时间-随机码 目录。压缩模式逐个生成 tar.gz，/etc 所在分区需容纳最大单个压缩包。直接上传按编号和目录名隔离，跳过链接和特殊文件。
+- 新安装默认保留 7 份。0 表示永久保留，1 只留最新一份。需要清理时会完整下载本次上传的数据流并核对 SHA-256，产生约一份备份的额外下载流量。新清单写入并回读成功后，才清理本机索引中同一地址、账号且归属匹配的旧备份。普通备份只回读清单。失败时可能留下无清单的目录，需自行核实后处理。
+- 首次升级自动迁移旧 config。keep 沿用永久保留，replace 改为保留 1 份。旧版无清单目录不会自动清理，也无法通过菜单恢复。请自行保管这些目录。
+- 恢复需要 root 所有、不可由其他用户任意修改的父目录。目标必须不存在。逐文件或逐压缩包校验后恢复普通文件与目录，跳过链接和特殊文件，不还原原始属主和完整权限。可使用 `wdb restore 备份名称 /root/restore-new`。运行中的数据库请先导出一致性备份。
+- 内置定时写入 `/etc/cron.d/wdb`，系统需已启用支持该目录的 cron 服务。也可在 ds 中使用 `/usr/local/bin/wdb run`，请避免重复安排。卸载不会删除外部任务。
+- 配置与索引放在 `/etc/webdav-backup/`，settings.json 中凭据为本地明文，权限 600。迁移后旧 config 留存。日志位于 `/var/log/webdav_backup.log`，超过 5 MiB 后轮换，保留上一份。
 
 ## 9. sing-box 订阅模板转换（sing-box-template.js）
 
